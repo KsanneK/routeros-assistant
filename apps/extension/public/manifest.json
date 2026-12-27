@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "RouterOS Assistant",
+  "version": "1.0.0",
+  "description": "Grounded RouterOS v7 documentation assistant for MikroTik WebFig powered by local RAG (Qwen3.5 + Qdrant).",
+  "permissions": ["sidePanel", "storage", "activeTab", "tabs", "scripting"],
+  "host_permissions": ["http://localhost:8000/*", "http://127.0.0.1:8000/*", "http://*/*", "https://*/*"],
+  "action": {
+    "default_title": "Open RouterOS Assistant"
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/webfig-detector.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

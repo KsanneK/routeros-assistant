@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node / Extension
+node_modules/
+apps/extension/dist/
+apps/extension/.vite/
+*.tsbuildinfo
+
+# Local data & vector storage
+data/raw/*
+data/processed/*
+data/qdrant/*
+!data/.gitkeep
+!data/raw/.gitkeep
+!data/qdrant/.gitkeep
+
+# Secrets & environment
+.env
+.env.local
+*.pem
+*.key
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
+*.log

@@ -1,0 +1,46 @@
+name: Extension CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/extension/**"
+      - "packages/contracts/**"
+      - ".github/workflows/extension-ci.yml"
+  pull_request:
+    paths:
+      - "apps/extension/**"
+      - "packages/contracts/**"
+      - ".github/workflows/extension-ci.yml"
+
+jobs:
+  typecheck-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/extension
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/extension/package.json
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build extension bundle
+        run: npm run build
+
+      - name: Upload built extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mikrotik-rag-copilot-extension
+          path: apps/extension/dist

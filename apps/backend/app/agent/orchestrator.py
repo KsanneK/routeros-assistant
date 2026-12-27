@@ -1,0 +1,423 @@
+"""Agent orchestrator combining hybrid RAG, Ollama (qwen3.5:9b), and guardrails."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import json
+import logging
+import time
+import uuid
+from typing import Any
+
+import httpx
+
+from app.agent.guardrails import evaluate_grounding, strip_invalid_citations
+from app.agent.prompts import PROPOSAL_SYSTEM_PROMPT, RAG_SYSTEM_PROMPT, build_rag_user_prompt
+from app.config import Settings
+from app.rag.embeddings import OllamaEmbedder
+from app.rag.store import HybridQdrantStore, RetrievedChunk, normalize_webfig_path, to_citations
+from app.routeros.validator import (
+    build_rollback_command,
+    classify_risk,
+    validate_rest_path,
+)
+from app.schemas import (
+    ActionProposal,
+    ChatMessage,
+    ChatResponse,
+    Citation,
+    WebFigContext,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class OllamaChatClient:
+    """Minimal async client for Ollama /api/chat supporting qwen3.5:9b."""
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        *,
+        temperature: float = 0.0,
+        max_tokens: int = 1536,
+        timeout: float = 120.0,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        format_json: bool = False,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_tokens,
+            },
+        }
+        if format_json:
+            payload["format"] = "json"
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(f"{self.base_url}/api/chat", json=payload)
+            response.raise_for_status()
+            data = response.json()
+            return str(data.get("message", {}).get("content", "")).strip()
+
+    async def chat_stream(
+        self,
+        messages: list[dict[str, str]],
+    ) -> AsyncIterator[str]:
+        """Stream assistant tokens from Ollama /api/chat line-by-line."""
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "think": False,
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.max_tokens,
+            },
+        }
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    chunk = data.get("message", {}).get("content", "")
+                    if chunk:
+                        yield str(chunk)
+                    if data.get("done"):
+                        break
+
+
+def _format_webfig_hint(context: WebFigContext | None) -> str | None:
+    if context is None:
+        return None
+    lines: list[str] = []
+    if context.active_menu:
+        lines.append(f"- Active menu: {context.active_menu}")
+    normalized = normalize_webfig_path(context)
+    if normalized:
+        lines.append(f"- RouterOS path: {normalized}")
+    if context.routeros_version:
+        lines.append(f"- RouterOS version: {context.routeros_version}")
+    if context.selected_item:
+        lines.append(f"- Selected item: {context.selected_item}")
+    return "\n".join(lines) if lines else None
+
+
+class RagOrchestrator:
+    """Coordinates retrieval, grounded answer generation, and safe action proposals."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        store: HybridQdrantStore,
+        embedder: OllamaEmbedder,
+        llm: OllamaChatClient,
+    ) -> None:
+        self.settings = settings
+        self.store = store
+        self.embedder = embedder
+        self.llm = llm
+
+    async def _retrieve(
+        self, query: str, context: WebFigContext | None, top_k: int | None = None
+    ) -> tuple[list[RetrievedChunk], list[Citation]]:
+        k = top_k or self.settings.rag_top_k
+        chunks = await self.store.hybrid_search(
+            query=query,
+            embedder=self.embedder,
+            top_k=k,
+            dense_limit=self.settings.rag_dense_limit,
+            sparse_limit=self.settings.rag_sparse_limit,
+            context=context,
+            context_boost=self.settings.rag_context_boost,
+        )
+        return chunks, to_citations(chunks)
+
+    async def answer_question(
+        self,
+        question: str,
+        *,
+        history: list[ChatMessage] | None = None,
+        context: WebFigContext | None = None,
+        top_k: int | None = None,
+        include_proposals: bool = True,
+    ) -> ChatResponse:
+        started = time.perf_counter()
+        chunks, citations = await self._retrieve(question, context, top_k)
+
+        if not chunks:
+            return ChatResponse(
+                answer=(
+                    "No matching excerpts were found in the indexed MikroTik documentation. "
+                    "Make sure ingestion has been executed (`make ingest`) and try rephrasing the question."
+                ),
+                grounded=False,
+                confidence=0.0,
+                citations=[],
+                proposals=[],
+                warnings=["No search results returned from Qdrant."],
+                model=self.settings.llm_model,
+                embedding_model=self.settings.embedding_model,
+                retrieval_count=0,
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+        top_score = max(c.score for c in chunks)
+        if top_score < self.settings.rag_min_score:
+            return ChatResponse(
+                answer=(
+                    "No sufficiently relevant excerpt was found in the MikroTik documentation to answer "
+                    "without risking hallucination. Try specifying a section name or RouterOS v7 command "
+                    "(e.g. `/ip firewall filter`, `wireguard`, `vlan-filtering`)."
+                ),
+                grounded=False,
+                confidence=round(top_score, 3),
+                citations=citations,
+                proposals=[],
+                warnings=[
+                    f"Top match score ({top_score:.2f}) is below threshold ({self.settings.rag_min_score:.2f})."
+                ],
+                model=self.settings.llm_model,
+                embedding_model=self.settings.embedding_model,
+                retrieval_count=len(chunks),
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        user_prompt = build_rag_user_prompt(question, context_blocks, _format_webfig_hint(context))
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
+        for msg in (history or [])[-6:]:
+            messages.append({"role": msg.role, "content": msg.content})
+        messages.append({"role": "user", "content": user_prompt})
+
+        raw_answer = await self.llm.chat(messages)
+        report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
+
+        proposals: list[ActionProposal] = []
+        if include_proposals and _looks_like_change_request(question):
+            proposals = await self._generate_proposals(question, chunks, citations, context)
+
+        return ChatResponse(
+            answer=clean_answer,
+            grounded=report.grounded,
+            confidence=report.confidence,
+            citations=citations,
+            proposals=proposals,
+            warnings=report.warnings,
+            model=self.settings.llm_model,
+            embedding_model=self.settings.embedding_model,
+            retrieval_count=len(chunks),
+            latency_ms=int((time.perf_counter() - started) * 1000),
+        )
+
+    async def stream_question(
+        self,
+        question: str,
+        *,
+        history: list[ChatMessage] | None = None,
+        context: WebFigContext | None = None,
+        top_k: int | None = None,
+        include_proposals: bool = True,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield structured SSE event dicts for a streaming grounded RAG response."""
+        started = time.perf_counter()
+        chunks, citations = await self._retrieve(question, context, top_k)
+
+        if not chunks:
+            answer = (
+                "No matching excerpts were found in the indexed MikroTik documentation. "
+                "Make sure ingestion has been executed (`make ingest`) and try rephrasing the question."
+            )
+            yield {"type": "citations", "citations": [], "retrieval_count": 0}
+            yield {"type": "token", "content": answer}
+            yield {
+                "type": "done",
+                "answer": answer,
+                "grounded": False,
+                "confidence": 0.0,
+                "warnings": ["No search results returned from Qdrant."],
+                "proposals": [],
+                "model": self.settings.llm_model,
+                "embedding_model": self.settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+            }
+            return
+
+        yield {
+            "type": "citations",
+            "citations": [c.model_dump() for c in citations],
+            "retrieval_count": len(chunks),
+        }
+
+        top_score = max(c.score for c in chunks)
+        if top_score < self.settings.rag_min_score:
+            answer = (
+                "No sufficiently relevant excerpt was found in the MikroTik documentation to answer "
+                "without risking hallucination. Try specifying a section name or RouterOS v7 command "
+                "(e.g. `/ip firewall filter`, `wireguard`, `vlan-filtering`)."
+            )
+            yield {"type": "token", "content": answer}
+            yield {
+                "type": "done",
+                "answer": answer,
+                "grounded": False,
+                "confidence": round(top_score, 3),
+                "warnings": [
+                    f"Top match score ({top_score:.2f}) is below threshold ({self.settings.rag_min_score:.2f})."
+                ],
+                "proposals": [],
+                "model": self.settings.llm_model,
+                "embedding_model": self.settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+            }
+            return
+
+        context_blocks = [
+            (cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)
+        ]
+        user_prompt = build_rag_user_prompt(question, context_blocks, _format_webfig_hint(context))
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
+        for msg in (history or [])[-6:]:
+            messages.append({"role": msg.role, "content": msg.content})
+        messages.append({"role": "user", "content": user_prompt})
+
+        collected: list[str] = []
+        async for token in self.llm.chat_stream(messages):
+            collected.append(token)
+            yield {"type": "token", "content": token}
+
+        raw_answer = "".join(collected).strip()
+        report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
+
+        proposals: list[ActionProposal] = []
+        if include_proposals and _looks_like_change_request(question):
+            proposals = await self._generate_proposals(question, chunks, citations, context)
+
+        yield {
+            "type": "done",
+            "answer": clean_answer,
+            "grounded": report.grounded,
+            "confidence": report.confidence,
+            "warnings": report.warnings,
+            "proposals": [p.model_dump() for p in proposals],
+            "model": self.settings.llm_model,
+            "embedding_model": self.settings.embedding_model,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    async def propose_actions(
+        self, goal: str, context: WebFigContext | None = None
+    ) -> tuple[list[ActionProposal], list[Citation], bool, list[str]]:
+        chunks, citations = await self._retrieve(goal, context, top_k=self.settings.rag_top_k)
+        if not chunks or max(c.score for c in chunks) < self.settings.rag_min_score:
+            return (
+                [],
+                citations,
+                False,
+                ["Insufficient matching documentation to safely generate a configuration change."],
+            )
+        proposals = await self._generate_proposals(goal, chunks, citations, context)
+        return proposals, citations, bool(proposals), []
+
+    async def _generate_proposals(
+        self,
+        goal: str,
+        chunks: list[RetrievedChunk],
+        citations: list[Citation],
+        context: WebFigContext | None,
+    ) -> list[ActionProposal]:
+        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        prompt = build_rag_user_prompt(goal, context_blocks, _format_webfig_hint(context))
+
+        try:
+            raw = await self.llm.chat(
+                [
+                    {"role": "system", "content": PROPOSAL_SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                format_json=True,
+            )
+            data = json.loads(raw)
+        except Exception as exc:
+            logger.warning("Failed to parse action proposal JSON: %s", exc)
+            return []
+
+        raw_items = data.get("proposals", [])
+        if not isinstance(raw_items, list):
+            return []
+
+        proposals: list[ActionProposal] = []
+        for item in raw_items[:3]:
+            if not isinstance(item, dict):
+                continue
+            rest_path = str(item.get("rest_path", "")).strip()
+            operation = str(item.get("operation", "add")).strip().lower()
+            if operation not in {"add", "set", "remove", "enable", "disable"}:
+                continue
+
+            ok, err = validate_rest_path(rest_path)
+            warnings = list(item.get("warnings") or [])
+            if not ok and err:
+                warnings.append(f"Blocked automatically: {err}")
+                continue
+
+            payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+            risk = classify_risk(rest_path, operation)
+            rollback = build_rollback_command(rest_path, operation, payload)
+
+            proposals.append(
+                ActionProposal(
+                    id=f"prop-{uuid.uuid4().hex[:8]}",
+                    summary=str(item.get("summary", "Proposed RouterOS change")),
+                    operation=operation,  # type: ignore[arg-type]
+                    rest_path=rest_path,
+                    cli_command=str(item.get("cli_command", "")),
+                    payload=payload,
+                    rollback_command=rollback,
+                    risk_level=risk,
+                    requires_confirmation=True,
+                    warnings=warnings,
+                    citations=citations[:3],
+                )
+            )
+        return proposals
+
+
+def _looks_like_change_request(question: str) -> bool:
+    q = question.lower()
+    keywords = (
+        "add ",
+        "create ",
+        "configure ",
+        "block ",
+        "forward ",
+        "enable ",
+        "disable ",
+        "remove ",
+        "delete ",
+        "update ",
+        "change ",
+        "set ",
+    )
+    return any(kw in q for kw in keywords)
