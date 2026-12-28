@@ -401,6 +401,16 @@ ROUTEROS_REQUIRE_SAFE_MODE=false
 
 4. Recreate the backend with `make docker-up`, rebuild with `make extension-build` and reload the extension in Chrome. Use a single backend worker and a loopback URL such as `http://127.0.0.1:8000`. Saving extension settings again removes legacy router credentials stored by earlier versions. The configured backend selects the router independently of the WebFig tab.
 
+### How chat decides when to offer a change
+
+After answering a question with sufficient retrieval results, the backend asks the configured local Ollama chat model to classify the original message. This short JSON call runs for both regular and streaming chat when `include_proposals=true`. It can delay the final card or completion event. Benchmark requests skip this step.
+
+- **Change** requests a structured proposal. A desired outcome such as “I need lab.example to resolve to 192.0.2.10 on this router” can trigger a card without an imperative verb.
+- **Information** keeps the answer without a card, for example “How do I add an A record?”
+- **Unclear** asks for more detail. Include the target and desired state in one message because the classifier does not see prior turns, generated answers or retrieved text.
+
+Classification errors and empty proposal results show a warning. There is no keyword fallback. Classification never contacts RouterOS or grants approval.
+
 ### Review every operation
 
 Ask for a specific change, for example “Add a static DNS record for lab.example pointing to 192.0.2.1”. If a proposal appears, check the displayed backend origin. Enter the **action key** in the card and choose **Review change**. For an existing item, supply its exact RouterOS ID in the question and choose **Read item & review** to fetch that single item. The extension clears the key field and does not persist it.
