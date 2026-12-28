@@ -353,3 +353,64 @@ def test_feedback_survives_eviction_and_failed_updates_are_not_acknowledged(tmp_
             == 503
         )
         assert client.get(f"/api/v1/quality/{second}").json()["vote"] is None
+
+
+def test_polish_dns_request_returns_reviewable_stream_proposal():
+    import json
+
+    app = _build_test_app()
+    question = "Chciałbym dodać statyczny rekord DNS typu A dla lab.example z adresem 192.0.2.10."
+    body = {"name": "lab.example", "address": "192.0.2.10"}
+
+    async def stream(messages):
+        yield "Use a static DNS record [C1]."
+
+    async def chat(messages, *, format_json=False):
+        assert format_json
+        return json.dumps(
+            {
+                "proposals": [
+                    {
+                        "operation": "add",
+                        "rest_path": "/rest/ip/dns/static",
+                        "payload": body,
+                    }
+                ]
+            }
+        )
+
+    app.state.llm.chat_stream = stream
+    app.state.llm.chat = chat
+    with TestClient(app) as client:
+        for enabled in (True, False):
+            response = client.post(
+                "/api/v1/chat/stream",
+                json={
+                    "question": question,
+                    "include_proposals": enabled,
+                },
+            )
+            events = [
+                json.loads(line[6:])
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert events[-1]["type"] == "done"
+            proposals = events[-1]["proposals"]
+            if enabled:
+                assert len(proposals) == 1
+                assert proposals[0]["payload"] == body
+                assert proposals[0]["requires_confirmation"] is True
+            else:
+                assert proposals == []
+
+
+def test_polish_change_intent_distinguishes_requests_from_instructions():
+    from app.agent.orchestrator import _looks_like_change_request
+
+    assert _looks_like_change_request("Chciałabym  zmienić adres.")
+    assert _looks_like_change_request("Chcę dodać wpis DNS.")
+    assert _looks_like_change_request("Czy możesz mi dodać wpis DNS?")
+    assert not _looks_like_change_request("Jak dodać wpis DNS?")
+    assert not _looks_like_change_request("Chciałbym wiedzieć, jak dodać wpis DNS.")
+    assert not _looks_like_change_request("Nie chcę dodać wpisu DNS.")

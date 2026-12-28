@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -556,7 +557,16 @@ class RagOrchestrator:
 
 
 def _looks_like_change_request(question: str) -> bool:
-    q = question.lower()
+    q = " ".join(question.casefold().split())
+    # Match requests expressed as a desire, without treating every infinitive
+    # (for example a how-to question) as a request for a change.
+    if re.search(
+        r"(?<!\bnie )\b(?:chcę|chce|chciałbym|chciałabym|chcemy|potrzebuję|proszę|możesz) "
+        r"(?:(?:aby|żeby|mi|teraz|tutaj|jeszcze) )*"
+        r"(?:dodać|utworzyć|skonfigurować|włączyć|wyłączyć|usunąć|zmienić|ustawić|zablokować)\b",
+        q,
+    ):
+        return True
     keywords = (
         "dodaj ",
         "utwórz ",
