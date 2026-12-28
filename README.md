@@ -279,6 +279,54 @@ A judge can reward its own mistakes or overlook missing context. Read the
 individual answers when scores change. Model tags and collection names do
 not pin model weights or the indexed corpus.
 
+## Local quality dashboard
+
+Run `make dashboard` from the repository root with the usual Compose `.env` file.
+Open [http://127.0.0.1:8010](http://127.0.0.1:8010). Stop it with Ctrl+C.
+This builds the backend image and starts a separate dashboard process. It
+does not start the chat API, Qdrant or Ollama. With the backend dependencies
+already installed you can also run it directly:
+
+```bash
+cd apps/backend
+python -m uvicorn app.dashboard:app --host 127.0.0.1 --port 8010
+```
+
+The dashboard reads the same SQLite file as the backend in read-only mode,
+independently of `QUALITY_STATS_ENABLED`. It never schedules evaluations or
+changes pending jobs. The Compose port is published on loopback only. Keep
+the service local because it has no login and exposes benchmark answers.
+All scripts, styles and charts are bundled. Only following an optional manual
+link takes you to the external documentation.
+
+![Quality overview with synthetic chat and benchmark data](docs/quality-dashboard.png)
+
+*Illustrative data from a temporary SQLite fixture. No demonstration data is installed.*
+
+- **Overview** shows daily chat activity and mean judge scores over 7, 30 or
+  90 UTC calendar days or all recorded history. Days without samples leave
+  gaps. Expand daily measurements for exact values. Grounding and mean latency
+  use generated answers. Helpful rate uses rated turns, including refusals,
+  grouped by chat date with the latest vote. Recent benchmarks ignore the
+  chat range. Select **Refresh** to read new records.
+- **Compare runs** shows candidate minus baseline differences in percentage
+  points and seconds, topic scores and stored settings. A warning identifies
+  incompatible or incomplete runs. For comparable runs, expand lower-scoring
+  questions to inspect both answers against the reference.
+- **Model ranking** uses the selected run's case IDs, dataset hash, judge and
+  rubric hash. Only finished runs with a correctness value for every expected
+  case qualify. Refusals count as zero. Each matching run contributes equally
+  to its model's mean. A model here represents the whole RAG setup. Check
+  retrieval settings and the indexed corpus before attributing differences
+  to model weights.
+- **Answer review** defaults to missing scores and correctness below 75%.
+  Filter by topic, refusal or technical error, or search the case ID, question,
+  answer and reference. Generated text is rendered as plain text. Ordinary
+  chat text is never stored, so only benchmark answers are available here.
+
+If the database is empty, collect chat data or run `make benchmark` first.
+The dashboard works with the existing schema and does not require reindexing.
+
 ## Optional tuning
 
 These variables can be set in `.env` if needed:
