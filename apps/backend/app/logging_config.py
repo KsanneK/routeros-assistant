@@ -16,9 +16,19 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
+        if hasattr(record, "quality"):
+            payload["quality"] = record.quality
         if record.exc_info:
             payload["exc"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False)
+
+
+class TextFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        line = super().format(record)
+        if hasattr(record, "quality"):
+            return f"{line} {json.dumps(record.quality)}"
+        return line
 
 
 def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
@@ -32,6 +42,6 @@ def configure_logging(level: str = "INFO", json_output: bool = False) -> None:
         handler.setFormatter(JsonFormatter())
     else:
         handler.setFormatter(
-            logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
+            TextFormatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
         )
     root.addHandler(handler)

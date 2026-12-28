@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 import json
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -20,6 +20,7 @@ from app.agent.prompts import (
     build_rag_user_prompt,
 )
 from app.config import Settings
+from app.quality import Observation
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore, RetrievedChunk, normalize_webfig_path, to_citations
 from app.routeros.validator import (
@@ -97,18 +98,20 @@ class OllamaChatClient:
                 "num_predict": self.max_tokens,
             },
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.strip():
-                        continue
-                    data = json.loads(line)
-                    chunk = data.get("message", {}).get("content", "")
-                    if chunk:
-                        yield str(chunk)
-                    if data.get("done"):
-                        break
+        async with (
+            httpx.AsyncClient(timeout=self.timeout) as client,
+            client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response,
+        ):
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                chunk = data.get("message", {}).get("content", "")
+                if chunk:
+                    yield str(chunk)
+                if data.get("done"):
+                    break
 
 
 def _format_webfig_hint(context: WebFigContext | None) -> str | None:
@@ -162,7 +165,7 @@ class RagOrchestrator:
             )
             cleaned = rewritten.strip().strip("\"'`").splitlines()[0].strip()
             if len(cleaned) >= 3:
-                logger.info("Query rewritten: %r -> %r", question, cleaned)
+                logger.info("Query rewritten")
                 return cleaned
         except Exception as exc:
             logger.warning("Query rewrite failed, falling back to original query: %s", exc)
@@ -217,13 +220,17 @@ class RagOrchestrator:
             return candidates[:top_k]
 
     async def _retrieve(
-        self, query: str, context: WebFigContext | None, top_k: int | None = None
+        self,
+        query: str,
+        context: WebFigContext | None,
+        top_k: int | None = None,
+        observation: Observation | None = None,
     ) -> tuple[list[RetrievedChunk], list[Citation]]:
+        started = time.perf_counter()
         k = top_k or self.settings.rag_top_k
         search_query = await self._rewrite_query(query, context)
-        fetch_k = (
-            max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
-        )
+        rewritten = time.perf_counter()
+        fetch_k = max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
         candidates = await self.store.hybrid_search(
             query=search_query,
             embedder=self.embedder,
@@ -233,7 +240,16 @@ class RagOrchestrator:
             context=context,
             context_boost=self.settings.rag_context_boost,
         )
+        searched = time.perf_counter()
         chunks = await self._rerank_chunks(search_query, candidates, top_k=k)
+        if observation is not None:
+            ranked = time.perf_counter()
+            observation.rewrite_ms = int((rewritten - started) * 1000)
+            observation.search_ms = int((searched - rewritten) * 1000)
+            observation.rerank_ms = int((ranked - searched) * 1000)
+            observation.retrieval_ms = int((ranked - started) * 1000)
+            observation.retrieval_count = len(chunks)
+            observation.top_score = max((c.score for c in chunks), default=None)
         return chunks, to_citations(chunks)
 
     async def answer_question(
@@ -244,9 +260,10 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        observation: Observation | None = None,
     ) -> ChatResponse:
         started = time.perf_counter()
-        chunks, citations = await self._retrieve(question, context, top_k)
+        chunks, citations = await self._retrieve(question, context, top_k, observation)
 
         if not chunks:
             return ChatResponse(
@@ -286,7 +303,9 @@ class RagOrchestrator:
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
-        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        context_blocks = [
+            (cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)
+        ]
         user_prompt = build_rag_user_prompt(question, context_blocks, _format_webfig_hint(context))
 
         messages: list[dict[str, str]] = [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
@@ -296,6 +315,8 @@ class RagOrchestrator:
 
         raw_answer = await self.llm.chat(messages)
         report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        if observation is not None:
+            observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
 
         proposals: list[ActionProposal] = []
@@ -323,10 +344,11 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        observation: Observation | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield structured SSE event dicts for a streaming grounded RAG response."""
         started = time.perf_counter()
-        chunks, citations = await self._retrieve(question, context, top_k)
+        chunks, citations = await self._retrieve(question, context, top_k, observation)
 
         if not chunks:
             answer = (
@@ -394,6 +416,8 @@ class RagOrchestrator:
 
         raw_answer = "".join(collected).strip()
         report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        if observation is not None:
+            observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
 
         proposals: list[ActionProposal] = []
@@ -433,7 +457,9 @@ class RagOrchestrator:
         citations: list[Citation],
         context: WebFigContext | None,
     ) -> list[ActionProposal]:
-        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        context_blocks = [
+            (cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)
+        ]
         prompt = build_rag_user_prompt(goal, context_blocks, _format_webfig_hint(context))
 
         try:

@@ -74,7 +74,12 @@ async def run_ingest(source_file: Path | None = None, force_download: bool = Fal
             vectors = await embedder.embed_texts([c.text for c in batch], is_query=False)
             indexed += await store.upsert_chunks(batch, vectors)
             if indexed % (batch_size * 5) == 0 or indexed == len(chunks):
-                logger.info("Indexed %d / %d chunks (%.1f%%)", indexed, len(chunks), indexed * 100 / max(len(chunks), 1))
+                logger.info(
+                    "Indexed %d / %d chunks (%.1f%%)",
+                    indexed,
+                    len(chunks),
+                    indexed * 100 / max(len(chunks), 1),
+                )
 
         logger.info("Ingestion complete: %d chunks indexed in '%s'", indexed, store.collection_name)
         return indexed

@@ -7,9 +7,7 @@ import re
 from dataclasses import dataclass
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-_SOURCE_URL_RE = re.compile(
-    r"^(?:URL|Source|Link|Canonical):\s*(https?://\S+)\s*$", re.IGNORECASE
-)
+_SOURCE_URL_RE = re.compile(r"^(?:URL|Source|Link|Canonical):\s*(https?://\S+)\s*$", re.IGNORECASE)
 _MD_LINK_URL_RE = re.compile(r"(https://manual\.mikrotik\.com/\S+)")
 _ROUTEROS_PATH_RE = re.compile(
     r"(?:^|[\s`])(/(?:ip|ipv6|interface|routing|system|user|tool|queue|ppp|routing|"
@@ -102,7 +100,11 @@ def _split_into_documents(raw_text: str, base_url: str) -> list[tuple[str, str, 
             current = []
             continue
 
-        if not in_fence and line.startswith("# ") and current:
+        if (
+            not in_fence
+            and line.startswith("# ")
+            and any(ln.strip() and not _SOURCE_URL_RE.match(ln.strip()) for ln in current)
+        ):
             # Start a new document when encountering another H1 outside code blocks
             if any(ln.strip() for ln in current):
                 raw_sections.append(current)

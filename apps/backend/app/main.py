@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from typing import Literal
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +14,7 @@ from app.agent.orchestrator import OllamaChatClient, RagOrchestrator
 from app.api import actions, chat, context
 from app.config import Settings, get_settings
 from app.logging_config import configure_logging
+from app.quality import QualityWindow
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore
 from app.schemas import HealthResponse
@@ -20,13 +22,10 @@ from app.schemas import HealthResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings: Settings = app.state.settings
     store: HybridQdrantStore = app.state.store
-    try:
+    # Health reports degraded dependencies during startup.
+    with suppress(Exception):
         await store.ensure_collection()
-    except Exception:
-        # Allow app startup even if Qdrant is temporarily unreachable; /health reports status
-        pass
     yield
     await store.close()
 
@@ -64,6 +63,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout=cfg.llm_timeout_seconds,
     )
 
+    app.state.quality = QualityWindow()
+    if cfg.quality_stats_enabled:
+
+        @app.get("/api/v1/quality", tags=["system"])
+        async def quality(transport: Literal["json", "sse"] | None = None) -> dict:
+            """Aggregate the last 500 chat attempts in this worker."""
+            return app.state.quality.summary(transport)
+
     app.state.settings = cfg
     app.state.store = store
     app.state.embedder = embedder
@@ -76,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origin_regex=r"^chrome-extension://.*$",
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
+        expose_headers=["X-Request-ID"],
         allow_headers=["*"],
     )
 
@@ -85,8 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
-        qdrant_ok, points = await store.health_check()
-        ollama_ok = await embedder.health_check()
+        qdrant_ok, points = await app.state.store.health_check()
+        ollama_ok = await app.state.embedder.health_check()
         overall = "ok" if (qdrant_ok and ollama_ok) else "degraded"
         return HealthResponse(
             status=overall,

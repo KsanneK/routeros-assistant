@@ -8,7 +8,9 @@ from app.main import create_app
 
 
 def main() -> None:
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("../../packages/contracts/openapi.json")
+    target = (
+        Path(sys.argv[1]) if len(sys.argv) > 1 else Path("../../packages/contracts/openapi.json")
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     app = create_app()
     schema = app.openapi()
