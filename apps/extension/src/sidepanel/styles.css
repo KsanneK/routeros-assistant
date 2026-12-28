@@ -627,3 +627,47 @@ body,
   padding: 6px 8px;
   font-size: 12px;
 }
+
+.answer-feedback,
+.judge-scores {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.answer-feedback button {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  padding: 5px 8px;
+  min-height: 28px;
+}
+
+.answer-feedback button:hover,
+.answer-feedback button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--user-bg);
+}
+
+.answer-feedback button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.judge-scores {
+  padding: 8px;
+  background: var(--surface-2);
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.judge-scores strong {
+  flex-basis: 100%;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

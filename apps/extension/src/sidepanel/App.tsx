@@ -8,6 +8,7 @@ import {
   type RuntimeResponse,
   type ThemePreference,
 } from '../shared/messages';
+import { AnswerFeedback } from './components/AnswerFeedback';
 import { CitationList } from './components/CitationList';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { ProposalCard } from './components/ProposalCard';
@@ -24,6 +25,7 @@ interface UiMessage {
   proposals?: ActionProposal[];
   warnings?: string[];
   latencyMs?: number;
+  feedback?: { requestId: string; backendUrl: string; canInspect: boolean };
 }
 
 type StreamEvent =
@@ -37,6 +39,7 @@ type StreamEvent =
       warnings: string[];
       proposals: ActionProposal[];
       latency_ms: number;
+      evaluation_available?: boolean;
     }
   | { type: 'error'; message: string };
 
@@ -155,6 +158,7 @@ export default function App() {
         throw new Error(`Backend HTTP ${response.status}: ${text || response.statusText}`);
       }
 
+      const requestId = response.headers.get('X-Request-ID');
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -191,6 +195,7 @@ export default function App() {
               warnings: event.warnings,
               proposals: event.proposals,
               latencyMs: event.latency_ms,
+              feedback: requestId ? { requestId, backendUrl, canInspect: !!event.evaluation_available } : undefined,
             }));
           } else if (event.type === 'error') {
             updateMessage(assistantId, (m) => ({
@@ -339,6 +344,7 @@ export default function App() {
                   {typeof msg.latencyMs === 'number' && (
                     <span>{(msg.latencyMs / 1000).toFixed(1)}s</span>
                   )}
+                  {msg.feedback && <AnswerFeedback {...msg.feedback} />}
                 </div>
               )}
             </div>

@@ -14,6 +14,14 @@ from app.agent.guardrails import GroundingReport
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class Scores:
+    faithfulness: float
+    answer_relevance: float
+    context_precision: float
+    relevant_fraction: float
+
+
 @dataclass(slots=True)
 class Observation:
     transport: Literal["json", "sse"]
@@ -32,6 +40,10 @@ class Observation:
     confidence: float | None = None
     valid_ids: int = 0
     invalid_ids: int = 0
+    vote: Literal["up", "down"] | None = None
+    evaluation: str = "disabled"
+    judge_model: str | None = None
+    scores: Scores | None = None
 
     def generated(self, report: GroundingReport) -> None:
         self.grounded = report.grounded
@@ -59,12 +71,29 @@ class QualityWindow:
         self.rows.append(row)
         logger.info("chat_quality", extra={"quality": asdict(row)})
 
+    def find(self, request_id: str) -> Observation | None:
+        return next((r for r in reversed(self.rows) if r.request_id == request_id), None)
+
     def summary(self, transport: Literal["json", "sse"] | None = None) -> dict:
         rows = [r for r in self.rows if transport is None or r.transport == transport]
         outcomes = Counter(r.outcome for r in rows)
         answers = [r for r in rows if r.outcome == "generated"]
         completed = len(answers) + outcomes["no_results"] + outcomes["low_score"]
         grounded = sum(r.grounded is True for r in answers)
+
+        votes = Counter(r.vote for r in rows if r.vote)
+        rated = votes.total()
+        evaluated = [r for r in answers if r.scores is not None]
+
+        def averages(group: list[Observation]) -> dict:
+            return {
+                name: round(mean(getattr(r.scores, name) for r in group), 4) if group else None
+                for name in Scores.__annotations__
+            }
+
+        def by_vote(vote: str) -> dict:
+            group = [r for r in evaluated if r.vote == vote]
+            return {"count": len(group), "means": averages(group)}
 
         def rate(count: int, total: int) -> float | None:
             return round(count / total, 4) if total else None
@@ -73,6 +102,18 @@ class QualityWindow:
             return sorted(values)[ceil(len(values) * 0.95) - 1] if values else None
 
         return {
+            "feedback": {
+                "up": votes["up"],
+                "down": votes["down"],
+                "positive_rate": rate(votes["up"], rated),
+                "coverage": rate(rated, completed),
+            },
+            "evaluation": {
+                "states": dict(Counter(r.evaluation for r in answers)),
+                "count": len(evaluated),
+                "means": averages(evaluated),
+                "by_vote": {vote: by_vote(vote) for vote in ("up", "down")},
+            },
             "capacity": self.rows.maxlen,
             "requests": len(rows),
             "outcomes": {

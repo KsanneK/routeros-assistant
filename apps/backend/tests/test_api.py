@@ -44,10 +44,11 @@ class _FakeLLM:
         return "To drop invalid packets use a rule with `action=drop` and `connection-state=invalid` [C1]."
 
 
-def _build_test_app(*, quality=False):
+def _build_test_app(*, quality=False, evaluate=False):
     cfg = Settings(
         app_env="test",
         quality_stats_enabled=quality,
+        rag_eval_enabled=evaluate,
         rag_query_rewrite=False,
         qdrant_url="http://localhost:6333",
         routeros_allow_write=False,
@@ -214,3 +215,87 @@ async def test_closed_stream_records_interruption():
     stats = app.state.quality.summary()
     assert stats["requests"] == stats["outcomes"]["interrupted"] == 1
     assert stats["refusal_rate"] is None
+
+
+def test_vote_change_removal_and_expiry():
+    from app.quality import QualityWindow
+
+    app = _build_test_app(quality=True)
+    app.state.quality = QualityWindow(capacity=1)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/chat", json={"question": "Explain filtering"})
+        request_id = response.headers["x-request-id"]
+
+        def vote(value):
+            return client.post("/api/v1/feedback", json={"request_id": request_id, "vote": value})
+
+        assert vote("bad").status_code == 422
+        assert vote("up").status_code == vote("up").status_code == 200
+        assert client.get("/api/v1/quality").json()["feedback"]["up"] == 1
+        assert vote("down").status_code == 200
+        assert client.get("/api/v1/quality").json()["feedback"] == {
+            "up": 0,
+            "down": 1,
+            "coverage": 1,
+            "positive_rate": 0,
+        }
+        assert vote(None).status_code == 200
+        assert client.get("/api/v1/quality").json()["feedback"]["positive_rate"] is None
+        client.post("/api/v1/chat", json={"question": "Explain VLANs"})
+        assert vote("up").status_code == 404
+
+
+def test_local_evaluation_and_votes_for_both_transports(capsys):
+    import json
+    from unittest.mock import AsyncMock
+
+    app = _build_test_app(quality=True, evaluate=True)
+
+    async def stream(messages):
+        yield "private-output [C1] [C98]"
+
+    app.state.llm.chat_stream = stream
+    judge = AsyncMock(return_value='{"faithfulness":3,"answer_relevance":4,"relevant_ids":["C1"]}')
+    app.state.evaluator.client.chat = judge
+    with TestClient(app) as client:
+        for path in ("/api/v1/chat", "/api/v1/chat/stream"):
+            response = client.post(path, json={"question": "private-question"})
+            request_id = response.headers["x-request-id"]
+            assert client.post(
+                "/api/v1/feedback", json={"request_id": request_id, "vote": "down"}
+            ).is_success
+            detail = client.get(f"/api/v1/quality/{request_id}").json()
+            assert detail["status"] == "completed"
+            assert detail["scores"]["faithfulness"] == 0.75
+        assert '"evaluation_available": true' in response.text
+        assert judge.await_count == 2
+        data = json.loads(judge.call_args.args[0][1]["content"])
+        assert data["answer"] == "private-output [C1]"
+        assert data["excerpts"][0]["id"] == "C1"
+        assert data["excerpts"][0]["text"].startswith("Use action=drop")
+        results = client.get("/api/v1/quality?transport=sse").json()["evaluation"]
+        assert results["by_vote"]["down"]["count"] == 1
+        assert results["by_vote"]["up"]["means"]["faithfulness"] is None
+        assert results["means"]["context_precision"] == 1
+        assert "private-" not in capsys.readouterr().out
+
+
+def test_refusal_is_rateable_but_not_judged_and_errors_are_not_rateable():
+    from unittest.mock import AsyncMock
+
+    app = _build_test_app(evaluate=True)
+    app.state.evaluator.client.chat = AsyncMock()
+    app.state.store.hybrid_search = AsyncMock(return_value=[])
+    with TestClient(app) as client:
+        for expected in [200, 404]:
+            res = client.post("/api/v1/chat", json={"question": "Show routes"})
+            request_id = res.headers["x-request-id"]
+            assert (
+                client.post(
+                    "/api/v1/feedback", json={"request_id": request_id, "vote": "up"}
+                ).status_code
+                == expected
+            )
+            assert client.get(f"/api/v1/quality/{request_id}").status_code == 404
+            app.state.store.hybrid_search.side_effect = RuntimeError("offline")
+        app.state.evaluator.client.chat.assert_not_awaited()
