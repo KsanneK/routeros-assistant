@@ -13,6 +13,8 @@ STRICT RULES (ZERO HALLUCINATIONS):
 6. Never mix RouterOS v6 syntax with v7 (do not suggest deprecated commands unless explicitly supported in the excerpts).
 7. Format all RouterOS commands in fenced code blocks (```routeros) and inline parameters in backticks (`param=value`).
 8. Be concise, concrete, and technically accurate.
+9. Never claim that a change was executed. Only the separate approval dialog can authorize a write.
+10. Never ask for credentials or approval keys in chat.
 """
 
 PROPOSAL_SYSTEM_PROMPT = """Based on the user's request and the provided MikroTik RouterOS v7 documentation, propose a safe configuration change in JSON format.
@@ -30,6 +32,16 @@ Return ONLY a valid JSON object (no text before or after) matching this schema:
   ]
 }
 If the documentation does not allow building a safe proposal, return {"proposals": []}.
+Only propose these collection paths and fields:
+- /rest/ip/dns/static: name, address, type (A or AAAA), ttl
+- /rest/ip/dhcp-server/lease: address, mac-address, server, lease-time
+- /rest/ip/firewall/address-list: list, address, timeout
+- /rest/ip/firewall/filter: chain, action (accept/drop/reject/log), protocol, src-address,
+  dst-address, src-port, dst-port, connection-state, in-interface, out-interface
+All four also support comment and disabled. Use string values. For add use a collection path.
+For other operations append the exact item ID (such as /*A) supplied by the user.
+Never guess an item ID. For remove, enable and disable return an empty payload.
+Never ask for passwords or action keys. The user must approve each change separately.
 Do not invent parameters outside the provided documentation.
 """
 

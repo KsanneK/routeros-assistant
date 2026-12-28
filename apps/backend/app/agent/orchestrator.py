@@ -508,6 +508,8 @@ class RagOrchestrator:
             logger.warning("Failed to parse action proposal JSON: %s", exc)
             return []
 
+        if not isinstance(data, dict):
+            return []
         raw_items = data.get("proposals", [])
         if not isinstance(raw_items, list):
             return []
@@ -517,12 +519,16 @@ class RagOrchestrator:
             if not isinstance(item, dict):
                 continue
             rest_path = str(item.get("rest_path", "")).strip()
-            operation = str(item.get("operation", "add")).strip().lower()
+            operation = str(item.get("operation", "")).strip().lower()
             if operation not in {"add", "set", "remove", "enable", "disable"}:
                 continue
 
             ok, err = validate_rest_path(rest_path)
-            warnings = list(item.get("warnings") or [])
+            warnings = (
+                [w for w in item["warnings"] if isinstance(w, str)]
+                if isinstance(item.get("warnings"), list)
+                else []
+            )
             if not ok and err:
                 warnings.append(f"Blocked automatically: {err}")
                 continue
@@ -552,6 +558,15 @@ class RagOrchestrator:
 def _looks_like_change_request(question: str) -> bool:
     q = question.lower()
     keywords = (
+        "dodaj ",
+        "utwórz ",
+        "skonfiguruj ",
+        "włącz ",
+        "wyłącz ",
+        "usuń ",
+        "zmień ",
+        "ustaw ",
+        "zablokuj ",
         "add ",
         "create ",
         "configure ",

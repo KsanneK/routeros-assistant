@@ -130,3 +130,18 @@ export interface AnswerEvaluation {
     relevant_fraction: number;
   } | null;
 }
+
+export interface RouterReview {
+  token: string;
+  phrase: string;
+  expires_in: number;
+  router: string;
+  username: string;
+  operation: ActionOperation;
+  method: 'PUT' | 'PATCH' | 'DELETE';
+  path: string;
+  body: Record<string, string> | null;
+  current: Record<string, unknown> | null;
+  impact: string;
+  diff: ApplyActionResponse['diff'];
+}

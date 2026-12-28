@@ -25,6 +25,7 @@ interface UiMessage {
   proposals?: ActionProposal[];
   warnings?: string[];
   latencyMs?: number;
+  actionBackend?: string;
   feedback?: { requestId: string; backendUrl: string; canInspect: boolean };
 }
 
@@ -194,6 +195,7 @@ export default function App() {
               confidence: event.confidence,
               warnings: event.warnings,
               proposals: event.proposals,
+              actionBackend: backendUrl,
               latencyMs: event.latency_ms,
               feedback: requestId ? { requestId, backendUrl, canInspect: !!event.evaluation_available } : undefined,
             }));
@@ -324,7 +326,7 @@ export default function App() {
               {msg.role === 'assistant' && msg.proposals && msg.proposals.length > 0 && (
                 <div>
                   {msg.proposals.map((prop) => (
-                    <ProposalCard key={prop.id} proposal={prop} />
+                    <ProposalCard key={prop.id} proposal={prop} backendUrl={msg.actionBackend ?? ''} />
                   ))}
                 </div>
               )}

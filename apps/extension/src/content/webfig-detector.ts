@@ -153,6 +153,9 @@ async function pasteIntoWebFigTerminal(code: string): Promise<{ ok: boolean; sta
     return { ok: false, status: 'Open WebFig tab first' };
   }
 
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(code)) {
+    return { ok: false, status: 'Only single-line commands can be pasted.' };
+  }
   let terminalOpened = false;
   let input = findTerminalInput();
   if (!input) {

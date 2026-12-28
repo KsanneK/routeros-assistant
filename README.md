@@ -9,7 +9,7 @@ Chrome extension (Manifest V3) that adds a side panel chat to MikroTik WebFig. A
 - Answers RouterOS v7 questions using hybrid search (dense + sparse) in Qdrant, with inline citations (`[C1]`, `[C2]`, ...) linking back to the manual.
 - Streams responses over SSE (`POST /api/v1/chat/stream`) with a cancel button.
 - Renders RouterOS code blocks with **Copy**, **To terminal** (opens WebFig Terminal and pastes without pressing Enter), and **Open in WebFig** links parsed from CLI paths.
-- Generates optional REST API change proposals with diffs, risk levels, and rollback commands. Writes are disabled by default (`ROUTEROS_ALLOW_WRITE=false`).
+- Supports [per-change RouterOS approval](#approve-a-routeros-change) with a live preview and a single-use decision. Writes are disabled by default (`ROUTEROS_ALLOW_WRITE=false`).
 - Detects the active WebFig menu/path to boost relevant documentation.
 - Supports Light, Dark, and System themes.
 
@@ -86,7 +86,7 @@ Successful query rewrites also omit the original and rewritten question.
 To enable the optional aggregate endpoint, set `QUALITY_STATS_ENABLED=true` in
 the root `.env` and rebuild the backend. The endpoint has no authentication.
 Keep it disabled on untrusted networks or restrict access at a reverse proxy.
-The default Compose file publishes port 8000 on all interfaces.
+Compose publishes backend port 8000 on 127.0.0.1 only.
 
 ```bash
 make docker-up  # use make docker-up-gpu for the GPU profile
@@ -377,12 +377,50 @@ These variables can be set in `.env` if needed:
 - `HSA_OVERRIDE_GFX_VERSION=x.y.z` for AMD ROCm GPUs that require an architecture override.
 - `EMBEDDING_MODEL=bge-m3` (or any other Ollama embedding model); vector dimensions are detected automatically during ingestion.
 
+## Approve a RouterOS change
+
+The side panel can submit one structured [RouterOS v7 REST](https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST+API) change at a time. Writes are off by default. Generated CLI text, rollback hints and chat replies never authorize a REST request.
+
+![Review of a test DNS change in the side panel](docs/router-approval.png)
+
+### Configure a trusted local backend
+
+1. Start with a lab router. Enable `www-ssl` on a trusted management network and use a dedicated account with the minimum permissions for REST reads and the intended writes. The backend must trust the certificate and the hostname must match. For a private CA, mount a trusted CA bundle in the backend container and set `SSL_CERT_FILE` to its path. Keep a backup and an independent management connection.
+2. Generate a private action key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Put it and the router settings in the root `.env`. Never paste secrets into chat. Replace all placeholders below.
+3. **REST changes have no automatic rollback here.** Keep `ROUTEROS_REQUIRE_SAFE_MODE=true` to block execution if you need Safe Mode. Only opt in to the following settings if you accept this limitation.
+
+```dotenv
+ROUTEROS_BASE_URL=https://router.example
+ROUTEROS_USERNAME=your-dedicated-account
+ROUTEROS_PASSWORD=your-router-password
+ROUTEROS_VERIFY_TLS=true
+ROUTEROS_ACTION_KEY=replace-with-your-random-key
+ROUTEROS_ALLOW_WRITE=true
+ROUTEROS_REQUIRE_SAFE_MODE=false
+```
+
+4. Recreate the backend with `make docker-up`, rebuild with `make extension-build` and reload the extension in Chrome. Use a single backend worker and a loopback URL such as `http://127.0.0.1:8000`. Saving extension settings again removes legacy router credentials stored by earlier versions. The configured backend selects the router independently of the WebFig tab.
+
+### Review every operation
+
+Ask for a specific change, for example “Add a static DNS record for lab.example pointing to 192.0.2.1”. If a proposal appears, check the displayed backend origin. Enter the **action key** in the card and choose **Review change**. For an existing item, supply its exact RouterOS ID in the question and choose **Read item & review** to fetch that single item. The extension clears the key field and does not persist it.
+
+Check the router, account, impact, HTTP method, path, current record and request body. Cancel with **Cancel** or Escape. To proceed, type the displayed phrase and select **Approve & apply** within two minutes. Each proposal needs a separate review. If the result is uncertain, inspect the router before attempting another change.
+
+Supported resources are static DNS records, static DHCP leases, IPv4 firewall address list entries and filter rules. The backend [allowlist](apps/backend/app/routeros/approval.py) limits fields and operations. Add uses PUT, edit and enable/disable use PATCH, and remove uses DELETE. No bulk selectors, arbitrary scripts or automatic retries. Existing records are read again before writing. A changed record blocks the write, although another administrator could still change it between the last read and write. Additions do not check for duplicates. Firewall changes can disconnect you.
+
+### API and trust boundaries
+
+`POST /api/v1/actions/apply` still supports simulation. Direct writes are blocked even with `confirmed=true`. The extension sends the proposal to `POST /api/v1/actions/review` with the private `X-Action-Key` header (minimum 32 characters). The backend holds the exact request in memory. `POST /api/v1/actions/decision` accepts only the single-use token, confirmation phrase and boolean decision. Restarting the backend discards pending reviews.
+
+Keep the backend, extension and action key private. The dialog requires human interaction in the extension. Anyone who controls the backend or has the action key can automate the API. To turn off execution, set `ROUTEROS_ALLOW_WRITE=false` and recreate the backend.
+
 ## Safety defaults
 
 - Invalid `[Cn]` citations are stripped, and questions with retrieval scores below `RAG_MIN_SCORE` return a refusal instead of guessing.
 - `ROUTEROS_ALLOW_WRITE=false` by default, so action proposals stay in dry-run mode.
 - Dangerous REST paths (`reset-configuration`, `shutdown`, `reboot`, `file/remove`, `system/package`) are blocked by the validator.
-- **To terminal** never presses Enter automatically.
+- **To terminal** only pastes a single line and never presses Enter automatically.
 
 ## Dev commands
 

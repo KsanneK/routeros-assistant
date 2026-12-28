@@ -22,7 +22,7 @@ class RouterOSClient:
         username: str,
         password: str,
         *,
-        verify_tls: bool = False,
+        verify_tls: bool = True,
         timeout: float = 15.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -40,13 +40,14 @@ class RouterOSClient:
         try:
             async with httpx.AsyncClient(
                 auth=self.auth,
+                follow_redirects=False,
                 verify=self.verify_tls,
                 timeout=self.timeout,
             ) as client:
                 response = await client.get(self._url(rest_path))
                 response.raise_for_status()
                 return response.json()
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             raise RouterOSClientError(f"GET {rest_path} failed: {exc}") from exc
 
     async def get_system_resource(self) -> dict[str, Any]:
@@ -64,6 +65,7 @@ class RouterOSClient:
         try:
             async with httpx.AsyncClient(
                 auth=self.auth,
+                follow_redirects=False,
                 verify=self.verify_tls,
                 timeout=self.timeout,
             ) as client:
@@ -85,5 +87,5 @@ class RouterOSClient:
                     parsed = response.json()
                     return parsed if isinstance(parsed, dict) else {"result": parsed}
                 return {"ok": True}
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             raise RouterOSClientError(f"{operation.upper()} {rest_path} failed: {exc}") from exc

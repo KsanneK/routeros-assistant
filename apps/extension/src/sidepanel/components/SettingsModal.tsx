@@ -51,35 +51,8 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
           />
         </div>
 
-        <div className="field">
-          <label htmlFor="routerUrl">RouterOS REST URL (optional)</label>
-          <input
-            id="routerUrl"
-            value={form.routerUrl}
-            onChange={(e) => setForm({ ...form, routerUrl: e.target.value })}
-            placeholder="https://192.168.88.1"
-          />
-        </div>
-
-        <div className="field">
-          <label htmlFor="routerUsername">RouterOS username (optional)</label>
-          <input
-            id="routerUsername"
-            value={form.routerUsername}
-            onChange={(e) => setForm({ ...form, routerUsername: e.target.value })}
-            placeholder="copilot-ro"
-          />
-        </div>
-
-        <div className="field">
-          <label htmlFor="routerPassword">RouterOS password (optional)</label>
-          <input
-            id="routerPassword"
-            type="password"
-            value={form.routerPassword}
-            onChange={(e) => setForm({ ...form, routerPassword: e.target.value })}
-          />
-        </div>
+        <p>Router target and credentials are configured on the local backend.
+          Enter the separate action key only when reviewing a change. Never paste secrets into chat.</p>
 
         <div className="proposal-actions" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>

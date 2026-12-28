@@ -213,7 +213,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     try {
       const res = await sendToActiveTab({
         type: 'PASTE_TO_TERMINAL',
-        payload: { code },
+        payload: { code: code.trim() },
       });
       setTermStatus(res?.status || 'Copied — press Ctrl+V');
     } catch {
@@ -222,7 +222,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     window.setTimeout(() => setTermStatus(null), 2800);
   }
 
-  const showTerminalBtn = TERMINAL_LANGS.has(lang.toLowerCase());
+  const showTerminalBtn = TERMINAL_LANGS.has(lang.toLowerCase()) && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(code.trim());
 
   return (
     <div className="md-code-wrap">
