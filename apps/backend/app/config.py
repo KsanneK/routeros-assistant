@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     app_port: int = 8000
     log_level: str = "INFO"
     quality_stats_enabled: bool = False
+    rag_eval_enabled: bool = False
+    rag_eval_model: str = ""
     api_cors_origins: str = "chrome-extension://*,http://localhost:5173,http://127.0.0.1:8000"
 
     # Documentation ingestion

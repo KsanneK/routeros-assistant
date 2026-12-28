@@ -6,13 +6,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.agent.orchestrator import OllamaChatClient, RagOrchestrator
-from app.api import actions, chat, context
+from app.api import actions, chat, context, feedback
 from app.config import Settings, get_settings
+from app.evaluation import Evaluator
 from app.logging_config import configure_logging
 from app.quality import QualityWindow
 from app.rag.embeddings import OllamaEmbedder
@@ -26,8 +27,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Health reports degraded dependencies during startup.
     with suppress(Exception):
         await store.ensure_collection()
-    yield
-    await store.close()
+    try:
+        yield
+    finally:
+        if app.state.evaluator:
+            await app.state.evaluator.close()
+        await store.close()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -63,6 +68,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout=cfg.llm_timeout_seconds,
     )
 
+    app.state.evaluator = None
+    if cfg.rag_eval_enabled:
+        app.state.evaluator = Evaluator(
+            OllamaChatClient(
+                base_url=cfg.ollama_base_url,
+                model=cfg.rag_eval_model.strip() or cfg.llm_model,
+                temperature=0.0,
+                max_tokens=256,
+                timeout=cfg.llm_timeout_seconds,
+            )
+        )
     app.state.quality = QualityWindow()
     if cfg.quality_stats_enabled:
 
@@ -70,6 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def quality(transport: Literal["json", "sse"] | None = None) -> dict:
             """Aggregate the last 500 chat attempts in this worker."""
             return app.state.quality.summary(transport)
+
+        @app.get("/api/v1/quality/{request_id}", tags=["system"])
+        async def evaluation(request_id: str) -> dict:
+            row = app.state.quality.find(request_id)
+            if row is None:
+                raise HTTPException(404, "Answer unavailable or expired")
+            return {"status": row.evaluation, "model": row.judge_model, "scores": row.scores}
 
     app.state.settings = cfg
     app.state.store = store
@@ -88,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.include_router(chat.router)
+    app.include_router(feedback.router)
     app.include_router(context.router)
     app.include_router(actions.router)
 

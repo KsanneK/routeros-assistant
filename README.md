@@ -120,6 +120,81 @@ the model may simply be answering fewer questions. Check a sample against the ci
 manual sections: a valid citation ID cannot establish that a claim is true, and
 confidence is not a calibrated probability of correctness.
 
+### Local Ollama evaluation and thumbs feedback
+
+To run the judge and see scores in the side panel, set these root `.env` values
+on a trusted local setup, then rebuild both components:
+
+```dotenv
+QUALITY_STATS_ENABLED=true
+RAG_EVAL_ENABLED=true
+RAG_EVAL_MODEL=
+```
+
+```bash
+make docker-up  # or make docker-up-gpu
+(cd apps/extension && npm ci && npm run typecheck && npm run build)
+```
+
+Reload the unpacked extension at `chrome://extensions` and reopen the side panel.
+Leave the judge model blank to reuse `LLM_MODEL`. To use another model, pull it
+into the same Ollama instance first and set its local tag in `RAG_EVAL_MODEL`.
+Use a local Ollama URL and locally installed models for offline inference.
+No API keys, additional services or new ingestion are required.
+
+1. Ask a question. After a successful stream, click **Helpful** (👍) or **Not helpful** (👎).
+   Choose the other thumb to change the vote or click the selected one to remove it.
+   Voting works even when both flags are off. Refusals can be rated. Interrupted
+   requests and errors cannot. A vote does not train a model or change retrieval.
+2. Click **Check evaluation** on a generated answer to fetch its scores. If pending,
+   check again later. The button reads an existing result without triggering inference.
+3. Inspect the aggregate window and compare scores for positive and negative votes:
+
+```bash
+curl -sS 'http://localhost:8000/api/v1/quality?transport=sse' | jq '{feedback,evaluation}'
+docker logs -f mikrotik-backend 2>&1 | grep --line-buffered -E 'rag_evaluation|chat_feedback'
+```
+
+For API clients, substitute the returned `X-Request-ID` in the following commands:
+
+```bash
+ID='REPLACE_WITH_REQUEST_ID'
+curl -sS "http://localhost:8000/api/v1/quality/$ID"
+curl -sS -X POST http://localhost:8000/api/v1/feedback -H 'Content-Type: application/json' \
+  -d "{\"request_id\":\"$ID\",\"vote\":\"up\"}"
+```
+
+`vote` accepts `"up"`, `"down"` or JSON `null`. The latest vote per response wins.
+The feedback endpoint has no user accounts or authentication. Anyone with the
+request ID and backend access can replace a vote. Keep access and logs private.
+Both quality GET routes require `QUALITY_STATS_ENABLED=true`. Scores and votes
+share the same 500-attempt per-process window. Use a single backend worker.
+Evicted or pre-restart IDs return 404. INFO logs can outlive the window.
+
+| Measure | Interpretation |
+| --- | --- |
+| `faithfulness` | Judge rating of support for factual claims and commands in the retrieved excerpts, from 0 to 4 divided by 4. |
+| `answer_relevance` | Judge rating of how directly the answer satisfies the question, from 0 to 4 divided by 4. |
+| `context_precision` | Mean precision at ranks the judge marked useful. Zero if none. Useful ranks 1 and 3 yield (1 + 2/3) / 2. |
+| `relevant_fraction` | Useful excerpts divided by all returned excerpts. Detects irrelevant trailing results even if context precision is high. |
+| `feedback.positive_rate` | Upvotes divided by all active votes. Check `coverage`, the fraction of completed turns rated, before interpreting this. |
+| `evaluation.by_vote` | Count and mean scores for each vote among successfully judged generated answers. Unrated turns still contribute to overall means. |
+
+**Runtime and limits.** Each generated answer can add one background Ollama call.
+It receives the current question, cleaned answer, and original ranked headings and
+passages, without separate history, WebFig context or proposals. The telemetry
+window and events store metadata and scores only. One judge call runs at a time,
+with at most eight outstanding jobs per process. Overflow is `skipped`. Timeouts,
+invalid JSON, out-of-range scores and unknown IDs are `failed`. Only `completed`
+jobs contribute to means. A busy judge can slow subsequent chats on shared hardware.
+
+These are reference-free estimates. The judge may share the generator's biases,
+miss conversational context or receive truncated input if its context is too small.
+Use the same judge and question set across runs. For example, low faithfulness
+despite high context precision suggests reviewing the generated claims against
+the sources. High scores with downvotes warrant manual review of user intent.
+No score validates a command for execution on a particular router.
+
 ## Optional tuning
 
 These variables can be set in `.env` if needed:

@@ -117,3 +117,16 @@ export interface HealthResponse {
   llm_model: string;
   embedding_model: string;
 }
+
+export type AnswerVote = 'up' | 'down' | null;
+
+export interface AnswerEvaluation {
+  status: string;
+  model: string | null;
+  scores: {
+    faithfulness: number;
+    answer_relevance: number;
+    context_precision: number;
+    relevant_fraction: number;
+  } | null;
+}

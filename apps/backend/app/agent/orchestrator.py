@@ -20,6 +20,7 @@ from app.agent.prompts import (
     build_rag_user_prompt,
 )
 from app.config import Settings
+from app.evaluation import Sample
 from app.quality import Observation
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore, RetrievedChunk, normalize_webfig_path, to_citations
@@ -260,6 +261,7 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        sample: Sample | None = None,
         observation: Observation | None = None,
     ) -> ChatResponse:
         started = time.perf_counter()
@@ -318,6 +320,9 @@ class RagOrchestrator:
         if observation is not None:
             observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
+        if sample is not None:
+            sample.answer = clean_answer
+            sample.excerpts = context_blocks
 
         proposals: list[ActionProposal] = []
         if include_proposals and _looks_like_change_request(question):
@@ -344,6 +349,7 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        sample: Sample | None = None,
         observation: Observation | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield structured SSE event dicts for a streaming grounded RAG response."""
@@ -419,6 +425,9 @@ class RagOrchestrator:
         if observation is not None:
             observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
+        if sample is not None:
+            sample.answer = clean_answer
+            sample.excerpts = context_blocks
 
         proposals: list[ActionProposal] = []
         if include_proposals and _looks_like_change_request(question):
