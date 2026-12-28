@@ -1,4 +1,4 @@
-.PHONY: help setup backend-test backend-lint extension-build contracts-gen docker-up docker-up-gpu ingest ingest-local
+.PHONY: help setup backend-test backend-lint extension-build contracts-gen docker-up docker-up-gpu ingest ingest-local benchmark
 
 help:
 	@echo "Available targets:"
@@ -11,6 +11,7 @@ help:
 	@echo "  docker-up-gpu   Start Qdrant + Ollama (Docker GPU profile) + Backend"
 	@echo "  ingest          Download and index manual.mikrotik.com/llms-full.txt (inside backend container)"
 	@echo "  ingest-local    Download and index using local Python environment"
+	@echo "  benchmark       Run local RouterOS questions or inspect results via ARGS"
 
 setup:
 	cd apps/backend && pip install -e ".[dev]"
@@ -40,3 +41,6 @@ ingest:
 
 ingest-local:
 	cd apps/backend && python -m app.rag.ingest
+
+benchmark:
+	@docker compose -f docker/docker-compose.yml exec -T backend python -m app.benchmark $(ARGS)

@@ -44,10 +44,11 @@ class _FakeLLM:
         return "To drop invalid packets use a rule with `action=drop` and `connection-state=invalid` [C1]."
 
 
-def _build_test_app(*, quality=False, evaluate=False):
+def _build_test_app(*, quality=False, evaluate=False, db_path=None):
     cfg = Settings(
         app_env="test",
         quality_stats_enabled=quality,
+        quality_db_path=db_path,
         rag_eval_enabled=evaluate,
         rag_query_rewrite=False,
         qdrant_url="http://localhost:6333",
@@ -299,3 +300,56 @@ def test_refusal_is_rateable_but_not_judged_and_errors_are_not_rateable():
             assert client.get(f"/api/v1/quality/{request_id}").status_code == 404
             app.state.store.hybrid_search.side_effect = RuntimeError("offline")
         app.state.evaluator.client.chat.assert_not_awaited()
+
+
+def test_restart_restores_scores_and_feedback_without_chat_text(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from unittest.mock import AsyncMock
+
+    path = tmp_path / "nested" / "quality.sqlite3"
+    app = _build_test_app(quality=True, evaluate=True, db_path=path)
+    app.state.evaluator.client.chat = AsyncMock(
+        return_value='{"faithfulness":3,"answer_relevance":4,"relevant_ids":["C1"]}'
+    )
+
+    async def stream(messages):
+        yield "private-output [C1]"
+
+    app.state.llm.chat_stream = stream
+    with TestClient(app) as client:
+        res = client.post("/api/v1/chat/stream", json={"question": "private-question"})
+        key = res.headers["x-request-id"]
+        assert client.post("/api/v1/feedback", json={"request_id": key, "vote": "up"}).is_success
+    with TestClient(_build_test_app(quality=True, db_path=path)) as client:
+        stats = client.get("/api/v1/quality").json()
+        assert stats["requests"] == stats["feedback"]["up"] == 1
+        assert stats["evaluation"]["means"]["faithfulness"] == 0.75
+        assert client.get(f"/api/v1/quality/{key}").json()["vote"] == "up"
+        assert client.post("/api/v1/feedback", json={"request_id": key, "vote": None}).is_success
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT vote FROM chat_results").fetchone() == (None,)
+        assert "private-" not in "".join(db.iterdump())
+
+
+def test_feedback_survives_eviction_and_failed_updates_are_not_acknowledged(tmp_path):
+    from app.quality import QualityWindow
+
+    app = _build_test_app(quality=True, db_path=tmp_path / "db")
+    app.state.quality = QualityWindow(capacity=1)
+    with TestClient(app) as client:
+        key = client.post("/api/v1/chat", json={"question": "First question"}).headers[
+            "x-request-id"
+        ]
+        second = client.post("/api/v1/chat", json={"question": "Second question"}).headers[
+            "x-request-id"
+        ]
+        assert client.post("/api/v1/feedback", json={"request_id": key, "vote": "down"}).is_success
+        assert client.get(f"/api/v1/quality/{key}").json()["vote"] == "down"
+        assert client.get("/api/v1/quality").json()["feedback"]["down"] == 0
+        client.portal.call(app.state.quality.archive.db.execute, "PRAGMA query_only=ON")
+        assert (
+            client.post("/api/v1/feedback", json={"request_id": second, "vote": "up"}).status_code
+            == 503
+        )
+        assert client.get(f"/api/v1/quality/{second}").json()["vote"] is None

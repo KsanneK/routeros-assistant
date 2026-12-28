@@ -98,10 +98,9 @@ curl -sS 'http://localhost:8000/api/v1/quality?transport=sse' | python -m json.t
 docker logs --tail 100 -f mikrotik-backend 2>&1 | grep --line-buffered chat_quality
 ```
 
-The window holds the last 500 finalized attempts per process in memory, even
-when the endpoint is disabled. A restart clears it. The optional `transport`
-filter (`json` or `sse`) applies **after** eviction. Validation errors never
-enter the window. Collect logs externally for longer retention or multiple workers.
+The window restores the last 500 finalized attempts from SQLite at startup.
+The optional `transport` filter (`json` or `sse`) applies **after** selecting
+the window. Validation errors never enter the window.
 Rates range from 0 to 1. Empty samples return `null` for rates, means and percentiles.
 
 | Field | Interpretation |
@@ -167,9 +166,9 @@ curl -sS -X POST http://localhost:8000/api/v1/feedback -H 'Content-Type: applica
 `vote` accepts `"up"`, `"down"` or JSON `null`. The latest vote per response wins.
 The feedback endpoint has no user accounts or authentication. Anyone with the
 request ID and backend access can replace a vote. Keep access and logs private.
-Both quality GET routes require `QUALITY_STATS_ENABLED=true`. Scores and votes
-share the same 500-attempt per-process window. Use a single backend worker.
-Evicted or pre-restart IDs return 404. INFO logs can outlive the window.
+Both quality GET routes require `QUALITY_STATS_ENABLED=true`. The detail route
+returns the current vote and evaluation even after a restart or window eviction.
+Known completed IDs remain rateable while their records exist in SQLite.
 
 | Measure | Interpretation |
 | --- | --- |
@@ -194,6 +193,91 @@ Use the same judge and question set across runs. For example, low faithfulness
 despite high context precision suggests reviewing the generated claims against
 the sources. High scores with downvotes warrant manual review of user intent.
 No score validates a command for execution on a particular router.
+
+## SQLite history and local RouterOS benchmark
+
+The backend opens `data/quality/quality.sqlite3` on startup, even when the quality
+GET routes are disabled. Compose mounts the directory at `/data/quality`.
+For a host process launched from `apps/backend`, override `QUALITY_DB_PATH` if needed.
+The directory must be writable by the backend user. If your Linux UID or GID
+differs from 1000, pass `HOST_UID=$(id -u) HOST_GID=$(id -g) make docker-up`.
+Use a single backend worker per database. Startup marks abandoned live judge jobs
+as cancelled because their input is never saved.
+
+- `chat_results` holds request IDs, timestamps, telemetry, judge scores and the
+  latest vote. It excludes chat questions, answers, passages, history and credentials.
+- `benchmark_runs` and `benchmark_results` are separate from live chat. They
+  include the fixed test questions, reference answers, sources, generated answers,
+  scores, timing and selected model and retrieval settings. Benchmark traffic
+  never enters the live quality window.
+- Storage grows until you archive or remove it. Protect database files, reports
+  and request IDs. Use SQLite's backup command for a consistent live copy.
+  Never copy the main file alone while write-ahead logging is active.
+
+Inspect daily feedback across all retained chat attempts with the SQLite CLI:
+
+```bash
+sqlite3 -header -column data/quality/quality.sqlite3 "
+  SELECT date(created_at) AS day, count(*) AS attempts,
+         count(vote) AS rated, sum(CASE WHEN vote='up' THEN 1 ELSE 0 END) AS helpful
+  FROM chat_results GROUP BY day ORDER BY day DESC;"
+```
+
+### Run and review a benchmark
+
+The [English dataset](apps/backend/app/routeros_v7.csv) contains 100 single-turn
+questions, ten per topic. It covers DHCP server, DHCP client, DNS, NTP, simple
+queues, bridge VLANs, bonding, VRRP, routing and logging. Each case has a stable
+ID, a concise reference and a chapter link from the [MikroTik manual index](https://manual.mikrotik.com/llms.txt).
+These are authored references for regression testing. Review them against your
+target release before treating scores as an acceptance criterion.
+
+Start the backend and local Ollama with the configured models and index the
+manual once as described in Setup. Both quality flags can stay off. The CLI
+runs retrieval and generation sequentially through the application orchestrator
+with proposals disabled. It never invokes a router action. It sends the reference
+only to the judge, after generation. The judge uses `RAG_EVAL_MODEL` or falls back
+to `LLM_MODEL`. Use locally installed models and a local Ollama server.
+The CLI does not download the source links or require a cloud service.
+
+```bash
+make benchmark ARGS="--topic dns --limit 2 --label smoke"
+make benchmark ARGS="--label baseline" > baseline.json
+make benchmark ARGS="--list"
+RUN_ID=$(jq -r .id baseline.json)
+make benchmark ARGS="--report $RUN_ID --details" > details.json
+jq '.results[] | select(.correctness == null or .correctness < 0.75) |
+    {case_id, status, question, reference, answer, correctness, source}' details.json
+```
+
+For host installations run `python -m app.benchmark` with the same arguments
+from `apps/backend` and export the environment settings for your local services.
+Progress goes to stderr and JSON goes to stdout. Each result commits separately.
+An interrupted run has a null `finished_at`. Use `--list` and `--report ID` to
+inspect partial results without invoking either model or Qdrant. The CLI exits
+with status 1 after reporting generation or judge errors on a new run.
+
+**Interpretation.** The judge scores correctness against the reference on a
+0–4 scale normalized to 0–1. A retrieval refusal counts as zero because each
+case has an expected answer. Generation and judge errors have null correctness
+and are excluded from that mean. The four reference-free metrics use only
+successfully scored cases. Mean latency covers generation and retrieval,
+including refusals, excluding judge time and generation failures.
+
+Compare `overall` and `by_topic` with the same question subset, dataset hash,
+judge, rubric hash and indexed manual. Check `expected`, `count` and `statuses`
+before comparing means. After changing a retrieval option in `.env`, recreate
+the backend, run another label and compare both reports:
+
+```bash
+make docker-up
+make benchmark ARGS="--label tuned" > tuned.json
+jq '{label, overall, dns: .by_topic.dns}' baseline.json tuned.json
+```
+
+A judge can reward its own mistakes or overlook missing context. Read the
+individual answers when scores change. Model tags and collection names do
+not pin model weights or the indexed corpus.
 
 ## Optional tuning
 

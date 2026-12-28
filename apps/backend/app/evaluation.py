@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
@@ -61,7 +62,14 @@ class Sample:
 
 
 class Evaluator:
-    def __init__(self, client: "OllamaChatClient", limit: int = 8):
+    def __init__(
+        self,
+        client: "OllamaChatClient",
+        limit: int = 8,
+        *,
+        on_result: Callable[[Observation], None] | None = None,
+    ):
+        self.on_result = on_result
         self.client = client
         self.limit = limit
         self.jobs: set[asyncio.Task] = set()
@@ -108,6 +116,8 @@ class Evaluator:
             # Validation and transport errors may contain private content.
             row.evaluation = "failed"
         finally:
+            if self.on_result:
+                self.on_result(row)
             logger.info("rag_evaluation", extra={"quality": asdict(row)})
 
     async def close(self) -> None:
