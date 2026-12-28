@@ -1,7 +1,9 @@
+import { mountRunner } from "./runner.js";
 const $ = (selector) => document.querySelector(selector);
 const view = $("#view");
 const pages = {
   overview: "Overview",
+  runner: "Run benchmark",
   compare: "Compare runs",
   ranking: "Model ranking",
   review: "Answer review",
@@ -354,6 +356,10 @@ function loadSelection() {
 function render() {
   const page = current(),
     runs = data.runs;
+  if (page === "runner") {
+    mountRunner(view, request.signal);
+    return;
+  }
   if (!data.available) {
     view.innerHTML = empty(
       "No SQLite archive yet",
@@ -437,6 +443,7 @@ view.addEventListener("click", (event) => {
   }
 });
 view.addEventListener("change", (event) => {
+  if (current() === "runner") return;
   if (["topic", "result"].includes(event.target.id)) updateAnswers();
   else if (event.target.tagName === "SELECT") loadSelection();
 });

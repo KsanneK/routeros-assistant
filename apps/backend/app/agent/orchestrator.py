@@ -146,6 +146,30 @@ class RagOrchestrator:
         self.embedder = embedder
         self.llm = llm
 
+    @classmethod
+    def from_settings(cls, cfg: Settings) -> RagOrchestrator:
+        """Create isolated retrieval and generation clients for a given configuration."""
+        store = HybridQdrantStore(
+            url=cfg.qdrant_url,
+            collection_name=cfg.qdrant_collection,
+            embedding_dim=cfg.qdrant_embedding_dim,
+            api_key=cfg.qdrant_api_key,
+        )
+        embedder = OllamaEmbedder(
+            base_url=cfg.ollama_base_url,
+            model=cfg.embedding_model,
+            timeout=cfg.llm_timeout_seconds,
+        )
+        llm = OllamaChatClient(
+            base_url=cfg.ollama_base_url,
+            model=cfg.llm_model,
+            temperature=cfg.llm_temperature,
+            max_tokens=cfg.llm_max_tokens,
+            timeout=cfg.llm_timeout_seconds,
+        )
+
+        return cls(cfg, store, embedder, llm)
+
     async def _rewrite_query(self, question: str, context: WebFigContext | None) -> str:
         """Rewrite/translate user question into a concise English RouterOS v7 search query."""
         if not self.settings.rag_query_rewrite:

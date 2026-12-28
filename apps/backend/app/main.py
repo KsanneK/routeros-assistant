@@ -17,7 +17,6 @@ from app.config import Settings, get_settings
 from app.evaluation import Evaluator
 from app.logging_config import configure_logging
 from app.quality import QualityWindow
-from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore
 from app.schemas import HealthResponse
 
@@ -58,24 +57,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    store = HybridQdrantStore(
-        url=cfg.qdrant_url,
-        collection_name=cfg.qdrant_collection,
-        embedding_dim=cfg.qdrant_embedding_dim,
-        api_key=cfg.qdrant_api_key,
-    )
-    embedder = OllamaEmbedder(
-        base_url=cfg.ollama_base_url,
-        model=cfg.embedding_model,
-        timeout=cfg.llm_timeout_seconds,
-    )
-    llm = OllamaChatClient(
-        base_url=cfg.ollama_base_url,
-        model=cfg.llm_model,
-        temperature=cfg.llm_temperature,
-        max_tokens=cfg.llm_max_tokens,
-        timeout=cfg.llm_timeout_seconds,
-    )
+    rag = RagOrchestrator.from_settings(cfg)
+    store, embedder, llm = rag.store, rag.embedder, rag.llm
 
     app.state.quality = QualityWindow()
     app.state.evaluator = None
@@ -113,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.store = store
     app.state.embedder = embedder
     app.state.llm = llm
-    app.state.orchestrator = RagOrchestrator(cfg, store, embedder, llm)
+    app.state.orchestrator = rag
 
     app.add_middleware(
         CORSMiddleware,
