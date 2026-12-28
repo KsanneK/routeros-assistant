@@ -292,12 +292,11 @@ cd apps/backend
 python -m uvicorn app.dashboard:app --host 127.0.0.1 --port 8010
 ```
 
-The dashboard reads the same SQLite file as the backend in read-only mode,
-independently of `QUALITY_STATS_ENABLED`. It never schedules evaluations or
-changes pending jobs. The Compose port is published on loopback only. Keep
-the service local because it has no login and exposes benchmark answers.
-All scripts, styles and charts are bundled. Only following an optional manual
-link takes you to the external documentation.
+History views open read-only snapshots of the backend SQLite file independently
+of `QUALITY_STATS_ENABLED`. Starting a benchmark writes only benchmark data.
+The dashboard does not start the chat application or modify pending chat jobs.
+Keep it on loopback. It has no login, exposes benchmark answers and can start
+compute-intensive jobs. All scripts, styles and charts are bundled locally.
 
 ![Quality overview with synthetic chat and benchmark data](docs/quality-dashboard.png)
 
@@ -324,8 +323,51 @@ link takes you to the external documentation.
   answer and reference. Generated text is rendered as plain text. Ordinary
   chat text is never stored, so only benchmark answers are available here.
 
-If the database is empty, collect chat data or run `make benchmark` first.
+If the database is empty, collect chat data or open **Run benchmark**.
 The dashboard works with the existing schema and does not require reindexing.
+
+### Launch benchmarks in the dashboard
+
+Open [Run benchmark](http://127.0.0.1:8010/#runner). History remains available
+without model services. New runs need a writable SQLite directory, the indexed
+Qdrant collection and a local Ollama server with the required models installed.
+
+For Ollama running on the host, start the usual stack with `make docker-up`
+and run `make dashboard` in another terminal. If you use the Docker GPU profile,
+give both commands the same Ollama URL:
+
+```bash
+export OLLAMA_DOCKER_URL=http://ollama:11434
+make docker-up-gpu
+make dashboard
+```
+
+1. Enter a run label. Select all topics or one topic and adjust the question
+   count. The runner takes the first N cases in dataset order, as the CLI does.
+2. Select the answer and judge models. The dashboard reads installed tags from
+   the configured Ollama server. **Refresh** reloads the list. It never pulls
+   models. The runner checks selected models before starting and rejects remote
+   model entries and known non-chat models. Use the same judge for comparisons.
+3. Adjust top K, minimum match score, dense and sparse candidate limits, query
+   rewriting, reranking, rerank candidate count, temperature and output token
+   limit. These choices affect only the submitted run. The embedding model and
+   collection stay fixed to match the index. Nothing changes in the chat worker
+   or `.env`.
+4. Select **Start benchmark**. The live panel polls every second during a run.
+   It shows elapsed time, the current question and stage, committed results,
+   running correctness, refusals and errors. Correctness includes refusals as
+   zero and excludes technical errors. **Review answers** opens saved cases.
+5. Closing the browser tab leaves the job running. Return to the tab to reconnect.
+   **Cancel run** stops the dashboard task and keeps committed cases. Partial
+   runs show as unfinished in history and do not enter model rankings.
+
+![Benchmark controls and live progress with simulated model responses](docs/benchmark-runner.png)
+
+Use one dashboard process. It accepts one active dashboard run at a time.
+The CLI is independent and can compete for the same resources. Stopping the
+dashboard process interrupts its job. A restart preserves committed rows but
+does not resume work. The runner uses the existing benchmark tables and never
+adds synthetic traffic to chat statistics. No router actions are requested.
 
 ## Optional tuning
 

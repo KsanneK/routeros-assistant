@@ -4,7 +4,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -13,7 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.benchmark import report
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.dashboard_runner import Runner, runner_routes
 
 ASSETS = Path(__file__).with_name("dashboard_assets")
 
@@ -99,8 +100,18 @@ def runs(db: sqlite3.Connection) -> list[dict]:
     return results
 
 
-def create_dashboard(path: Path) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+def create_dashboard(path: Path, settings: Settings | None = None) -> FastAPI:
+    runner = Runner(path, settings or get_settings())
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            yield
+        finally:
+            await runner.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.include_router(runner_routes(runner))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     @app.middleware("http")

@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 from collections import Counter
+from collections.abc import Callable
 from contextlib import closing, redirect_stdout
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -90,9 +91,16 @@ def configuration(cfg: Settings, judge_model: str) -> dict:
     }
 
 
-async def evaluate(case: Case, rag: RagOrchestrator, judge: OllamaChatClient) -> tuple:
+async def evaluate(
+    case: Case,
+    rag: RagOrchestrator,
+    judge: OllamaChatClient,
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple:
     row = Observation("json", rag.settings.llm_model, judge_model=judge.model)
     sample = Sample(case.question)
+    if on_stage:
+        on_stage("Retrieving and generating")
     try:
         response = await rag.answer_question(
             case.question, include_proposals=False, observation=row, sample=sample
@@ -105,6 +113,8 @@ async def evaluate(case: Case, rag: RagOrchestrator, judge: OllamaChatClient) ->
     if row.outcome != "generated":
         return response.answer, row.outcome, 0.0, row
 
+    if on_stage:
+        on_stage("Evaluating answer")
     payload = {
         "question": case.question,
         "answer": response.answer,
@@ -137,8 +147,12 @@ async def run(
     label: str,
     rag: RagOrchestrator,
     judge: OllamaChatClient,
+    *,
+    run_id: str | None = None,
+    on_stage: Callable[[str], None] | None = None,
+    on_result: Callable[[str, float | None], None] | None = None,
 ) -> str:
-    run_id = uuid4().hex
+    run_id = run_id or uuid4().hex
     with db:
         db.execute(
             "INSERT INTO benchmark_runs(id,label,expected,config) VALUES (?,?,?,?)",
@@ -146,7 +160,7 @@ async def run(
         )
     print(f"Run {run_id}", file=sys.stderr, flush=True)
     for index, case in enumerate(selected, 1):
-        answer, status, score, row = await evaluate(case, rag, judge)
+        answer, status, score, row = await evaluate(case, rag, judge, on_stage)
         with db:
             db.execute(
                 """INSERT INTO benchmark_results
@@ -165,6 +179,8 @@ async def run(
                     json.dumps(asdict(row)),
                 ),
             )
+        if on_result:
+            on_result(status, score)
         print(f"[{index}/{len(selected)}] {case.id} {status} {score}", file=sys.stderr, flush=True)
     with db:
         db.execute("UPDATE benchmark_runs SET finished_at=CURRENT_TIMESTAMP WHERE id=?", (run_id,))
