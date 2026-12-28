@@ -40,4 +40,4 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
 [tool.setuptools.package-data]
-app = ["routeros_v7.csv"]
+app = ["routeros_v7.csv", "dashboard_assets/*"]

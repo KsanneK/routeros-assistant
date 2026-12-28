@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RAG quality · RouterOS Assistant</title>
+    <link rel="stylesheet" href="/assets/dashboard.css" />
+    <script type="module" src="/assets/dashboard.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <div class="brand">
+          <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="#087568" />
+            <path
+              d="M8 21V15 M16 21V7 M24 21V11"
+              stroke="white"
+              stroke-width="4"
+              stroke-linecap="round"
+            /></svg
+          >RouterOS Assistant
+        </div>
+        <span id="connection" role="status">Connecting…</span>
+        <button id="refresh">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path
+              d="M21 11a9 9 0 1 0-2 7M21 4v7h-7"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            /></svg
+          >Refresh
+        </button>
+      </div>
+      <nav class="wrap" aria-label="Dashboard">
+        <a href="#overview">Overview</a><a href="#compare">Compare runs</a
+        ><a href="#ranking">Model ranking</a><a href="#review">Answer review</a>
+      </nav>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <div>
+          <div class="eyebrow">RAG QUALITY</div>
+          <h1></h1>
+        </div>
+        <label id="period"
+          >Chat history
+          <select id="days">
+            <option value="7">Last 7 days</option>
+            <option value="30" selected>Last 30 days</option>
+            <option value="90">Last 90 days</option>
+            <option value="0">All time</option>
+          </select></label
+        >
+      </div>
+      <div id="view"></div>
+      <footer>RouterOS Assistant · Local SQLite history · Times in UTC</footer>
+    </main>
+  </body>
+</html>
