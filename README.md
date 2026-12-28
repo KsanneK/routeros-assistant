@@ -379,7 +379,7 @@ These variables can be set in `.env` if needed:
 
 ## Approve a RouterOS change
 
-The side panel can submit one structured [RouterOS v7 REST](https://help.mikrotik.com/docs/spaces/ROS/pages/47579162/REST+API) change at a time. Writes are off by default. Generated CLI text, rollback hints and chat replies never authorize a REST request.
+The side panel can submit one structured [RouterOS v7 REST](https://manual.mikrotik.com/docs/developer-guides/rest-api/) change at a time. Writes are off by default. Generated CLI text, rollback hints and chat replies never authorize a REST request.
 
 ![Review of a test DNS change in the side panel](docs/router-approval.png)
 
