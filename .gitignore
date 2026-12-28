@@ -37,3 +37,6 @@ data/qdrant/*
 .vscode/
 .idea/
 *.log
+
+data/quality/*
+!data/quality/.gitkeep

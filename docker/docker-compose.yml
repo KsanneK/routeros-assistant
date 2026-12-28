@@ -71,12 +71,14 @@ services:
       QDRANT_URL: http://qdrant:6333
       OLLAMA_BASE_URL: ${OLLAMA_DOCKER_URL:-http://host.docker.internal:11434}
       DATA_RAW_DIR: /data/raw
+      QUALITY_DB_PATH: /data/quality/quality.sqlite3
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     volumes:
       - ../data/raw:/data/raw
+      - ../data/quality:/data/quality
     depends_on:
       qdrant:
         condition: service_healthy

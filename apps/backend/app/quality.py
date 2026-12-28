@@ -1,15 +1,19 @@
 """Bounded per-worker chat telemetry. Never retain prompts, passages or output text."""
 
 import logging
+import sqlite3
 from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from math import ceil
 from statistics import mean
 from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from app.agent.guardrails import GroundingReport
+
+if TYPE_CHECKING:
+    from app.archive import Archive
 
 logger = logging.getLogger(__name__)
 
@@ -64,15 +68,31 @@ class QualityWindow:
     """Read and update synchronously on the FastAPI event loop."""
 
     def __init__(self, capacity: int = 500) -> None:
+        self.archive: Archive | None = None
         self.rows: deque[Observation] = deque(maxlen=capacity)
 
     def record(self, row: Observation, started: float) -> None:
         row.latency_ms = int((perf_counter() - started) * 1000)
         self.rows.append(row)
+        if self.archive:
+            try:
+                self.archive.record(row)
+            except sqlite3.Error:
+                logger.exception("Could not archive chat metadata")
         logger.info("chat_quality", extra={"quality": asdict(row)})
 
     def find(self, request_id: str) -> Observation | None:
-        return next((r for r in reversed(self.rows) if r.request_id == request_id), None)
+        row = next((r for r in reversed(self.rows) if r.request_id == request_id), None)
+        if row is None and self.archive:
+            return self.archive.find(request_id)
+        return row
+
+    def evaluated(self, row: Observation) -> None:
+        if self.archive:
+            try:
+                self.archive.evaluated(row)
+            except sqlite3.Error:
+                logger.exception("Could not archive evaluation")
 
     def summary(self, transport: Literal["json", "sse"] | None = None) -> dict:
         rows = [r for r in self.rows if transport is None or r.transport == transport]

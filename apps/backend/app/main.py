@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import __version__
 from app.agent.orchestrator import OllamaChatClient, RagOrchestrator
 from app.api import actions, chat, context, feedback
+from app.archive import Archive
 from app.config import Settings, get_settings
 from app.evaluation import Evaluator
 from app.logging_config import configure_logging
@@ -27,11 +28,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Health reports degraded dependencies during startup.
     with suppress(Exception):
         await store.ensure_collection()
+    window = app.state.quality
+    if app.state.settings.quality_db_path:
+        window.archive = Archive(app.state.settings.quality_db_path)
+        window.rows.clear()
+        window.rows.extend(window.archive.recent(window.rows.maxlen))
     try:
         yield
     finally:
         if app.state.evaluator:
             await app.state.evaluator.close()
+        if window.archive:
+            window.archive.db.close()
+            window.archive = None
         await store.close()
 
 
@@ -68,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout=cfg.llm_timeout_seconds,
     )
 
+    app.state.quality = QualityWindow()
     app.state.evaluator = None
     if cfg.rag_eval_enabled:
         app.state.evaluator = Evaluator(
@@ -77,9 +87,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 temperature=0.0,
                 max_tokens=256,
                 timeout=cfg.llm_timeout_seconds,
-            )
+            ),
+            on_result=app.state.quality.evaluated,
         )
-    app.state.quality = QualityWindow()
     if cfg.quality_stats_enabled:
 
         @app.get("/api/v1/quality", tags=["system"])
@@ -92,7 +102,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row = app.state.quality.find(request_id)
             if row is None:
                 raise HTTPException(404, "Answer unavailable or expired")
-            return {"status": row.evaluation, "model": row.judge_model, "scores": row.scores}
+            return {
+                "vote": row.vote,
+                "status": row.evaluation,
+                "model": row.judge_model,
+                "scores": row.scores,
+            }
 
     app.state.settings = cfg
     app.state.store = store
