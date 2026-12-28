@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     rag_sparse_limit: int = Field(default=20, ge=5, le=100)
     rag_min_score: float = Field(default=0.25, ge=0.0, le=1.0)
     rag_context_boost: float = Field(default=0.12, ge=0.0, le=0.5)
+    rag_query_rewrite: bool = True
+    rag_rerank: bool = True
+    rag_rerank_candidates: int = Field(default=15, ge=5, le=40)
 
     # RouterOS REST API defaults
     routeros_base_url: str | None = None

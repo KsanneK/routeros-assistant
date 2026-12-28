@@ -12,7 +12,13 @@ from typing import Any
 import httpx
 
 from app.agent.guardrails import evaluate_grounding, strip_invalid_citations
-from app.agent.prompts import PROPOSAL_SYSTEM_PROMPT, RAG_SYSTEM_PROMPT, build_rag_user_prompt
+from app.agent.prompts import (
+    PROPOSAL_SYSTEM_PROMPT,
+    QUERY_REWRITE_SYSTEM_PROMPT,
+    RAG_SYSTEM_PROMPT,
+    RERANK_SYSTEM_PROMPT,
+    build_rag_user_prompt,
+)
 from app.config import Settings
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore, RetrievedChunk, normalize_webfig_path, to_citations
@@ -55,6 +61,7 @@ class OllamaChatClient:
         messages: list[dict[str, str]],
         *,
         format_json: bool = False,
+        max_tokens: int | None = None,
     ) -> str:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -63,7 +70,7 @@ class OllamaChatClient:
             "think": False,
             "options": {
                 "temperature": self.temperature,
-                "num_predict": self.max_tokens,
+                "num_predict": max_tokens if max_tokens is not None else self.max_tokens,
             },
         }
         if format_json:
@@ -135,19 +142,98 @@ class RagOrchestrator:
         self.embedder = embedder
         self.llm = llm
 
+    async def _rewrite_query(self, question: str, context: WebFigContext | None) -> str:
+        """Rewrite/translate user question into a concise English RouterOS v7 search query."""
+        if not self.settings.rag_query_rewrite:
+            return question
+
+        hint = normalize_webfig_path(context)
+        user_content = f"Question: {question}"
+        if hint:
+            user_content += f"\nActive WebFig path: {hint}"
+
+        try:
+            rewritten = await self.llm.chat(
+                [
+                    {"role": "system", "content": QUERY_REWRITE_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_content},
+                ],
+                max_tokens=64,
+            )
+            cleaned = rewritten.strip().strip("\"'`").splitlines()[0].strip()
+            if len(cleaned) >= 3:
+                logger.info("Query rewritten: %r -> %r", question, cleaned)
+                return cleaned
+        except Exception as exc:
+            logger.warning("Query rewrite failed, falling back to original query: %s", exc)
+        return question
+
+    async def _rerank_chunks(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_k: int,
+    ) -> list[RetrievedChunk]:
+        """Rerank retrieved chunks using the local LLM (listwise JSON ranking)."""
+        if not self.settings.rag_rerank or len(candidates) <= 1:
+            return candidates[:top_k]
+
+        lines: list[str] = [f"Query: {query}", "", "Candidates:"]
+        for idx, ch in enumerate(candidates, start=1):
+            preview = ch.text.strip().replace("\n", " ")
+            if len(preview) > 320:
+                preview = preview[:317].rstrip() + "..."
+            lines.append(f"{idx}. [{ch.heading_path}] {preview}")
+
+        try:
+            raw = await self.llm.chat(
+                [
+                    {"role": "system", "content": RERANK_SYSTEM_PROMPT},
+                    {"role": "user", "content": "\n".join(lines)},
+                ],
+                format_json=True,
+                max_tokens=128,
+            )
+            data = json.loads(raw)
+            order = data.get("order")
+            if not isinstance(order, list):
+                return candidates[:top_k]
+
+            seen: set[int] = set()
+            ranked: list[RetrievedChunk] = []
+            for item in order:
+                if isinstance(item, int) and 1 <= item <= len(candidates) and item not in seen:
+                    seen.add(item)
+                    ranked.append(candidates[item - 1])
+
+            for idx, ch in enumerate(candidates, start=1):
+                if idx not in seen:
+                    ranked.append(ch)
+
+            logger.info("Reranked %d candidates -> top %d", len(candidates), top_k)
+            return ranked[:top_k]
+        except Exception as exc:
+            logger.warning("Reranking failed, falling back to hybrid order: %s", exc)
+            return candidates[:top_k]
+
     async def _retrieve(
         self, query: str, context: WebFigContext | None, top_k: int | None = None
     ) -> tuple[list[RetrievedChunk], list[Citation]]:
         k = top_k or self.settings.rag_top_k
-        chunks = await self.store.hybrid_search(
-            query=query,
+        search_query = await self._rewrite_query(query, context)
+        fetch_k = (
+            max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
+        )
+        candidates = await self.store.hybrid_search(
+            query=search_query,
             embedder=self.embedder,
-            top_k=k,
+            top_k=fetch_k,
             dense_limit=self.settings.rag_dense_limit,
             sparse_limit=self.settings.rag_sparse_limit,
             context=context,
             context_boost=self.settings.rag_context_boost,
         )
+        chunks = await self._rerank_chunks(search_query, candidates, top_k=k)
         return chunks, to_citations(chunks)
 
     async def answer_question(

@@ -34,6 +34,24 @@ Do not invent parameters outside the provided documentation.
 """
 
 
+QUERY_REWRITE_SYSTEM_PROMPT = """You are a search query optimizer for the official MikroTik RouterOS v7 documentation (written in English).
+Rewrite the user's question into a concise English search query (max 15 words) using exact RouterOS v7 terminology, feature names, and CLI paths where appropriate (e.g. dst-nat, firewall filter, vlan-filtering, wireguard, bgp, dhcp-server).
+Rules:
+- Output ONLY the rewritten search query, with no explanations, quotes, or markdown.
+- Translate non-English questions into English.
+- Keep specific interface names, ports, protocols, or CLI commands mentioned by the user.
+"""
+
+RERANK_SYSTEM_PROMPT = """You are a relevance reranker for MikroTik RouterOS v7 documentation excerpts.
+Given a search query and numbered candidate excerpts, rank them from MOST relevant to LEAST relevant for answering the query.
+Return ONLY a valid JSON object matching this schema:
+{"order": [3, 1, 2]}
+Rules:
+- Include only valid 1-based candidate numbers.
+- Do not include explanations or extra keys.
+"""
+
+
 def build_rag_user_prompt(
     question: str,
     context_blocks: list[tuple[str, str, str]],
