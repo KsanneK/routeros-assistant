@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 import json
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -97,18 +97,20 @@ class OllamaChatClient:
                 "num_predict": self.max_tokens,
             },
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
-                response.raise_for_status()
-                async for line in response.aiter_lines():
-                    if not line.strip():
-                        continue
-                    data = json.loads(line)
-                    chunk = data.get("message", {}).get("content", "")
-                    if chunk:
-                        yield str(chunk)
-                    if data.get("done"):
-                        break
+        async with (
+            httpx.AsyncClient(timeout=self.timeout) as client,
+            client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response,
+        ):
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                chunk = data.get("message", {}).get("content", "")
+                if chunk:
+                    yield str(chunk)
+                if data.get("done"):
+                    break
 
 
 def _format_webfig_hint(context: WebFigContext | None) -> str | None:
@@ -221,9 +223,7 @@ class RagOrchestrator:
     ) -> tuple[list[RetrievedChunk], list[Citation]]:
         k = top_k or self.settings.rag_top_k
         search_query = await self._rewrite_query(query, context)
-        fetch_k = (
-            max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
-        )
+        fetch_k = max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
         candidates = await self.store.hybrid_search(
             query=search_query,
             embedder=self.embedder,
@@ -286,7 +286,9 @@ class RagOrchestrator:
                 latency_ms=int((time.perf_counter() - started) * 1000),
             )
 
-        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        context_blocks = [
+            (cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)
+        ]
         user_prompt = build_rag_user_prompt(question, context_blocks, _format_webfig_hint(context))
 
         messages: list[dict[str, str]] = [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
@@ -433,7 +435,9 @@ class RagOrchestrator:
         citations: list[Citation],
         context: WebFigContext | None,
     ) -> list[ActionProposal]:
-        context_blocks = [(cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)]
+        context_blocks = [
+            (cit.id, ch.heading_path, ch.text) for cit, ch in zip(citations, chunks, strict=True)
+        ]
         prompt = build_rag_user_prompt(goal, context_blocks, _format_webfig_hint(context))
 
         try:

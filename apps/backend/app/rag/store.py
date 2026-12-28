@@ -89,9 +89,7 @@ class HybridQdrantStore:
             field_schema=models.PayloadSchemaType.KEYWORD,
         )
 
-    async def upsert_chunks(
-        self, chunks: list[DocChunk], dense_vectors: list[list[float]]
-    ) -> int:
+    async def upsert_chunks(self, chunks: list[DocChunk], dense_vectors: list[list[float]]) -> int:
         """Upsert a batch of chunks with both dense and sparse vectors."""
         points: list[models.PointStruct] = []
         for chunk, vec in zip(chunks, dense_vectors, strict=True):
@@ -188,11 +186,15 @@ class HybridQdrantStore:
             score = max(0.0, min(1.0, score))
             ros_path = payload.get("routeros_path")
 
-            if normalized_ctx and isinstance(ros_path, str):
-                if ros_path.lower().startswith(normalized_ctx) or normalized_ctx.startswith(
-                    ros_path.lower()
-                ):
-                    score = min(1.0, score + context_boost)
+            if (
+                normalized_ctx
+                and isinstance(ros_path, str)
+                and (
+                    ros_path.lower().startswith(normalized_ctx)
+                    or normalized_ctx.startswith(ros_path.lower())
+                )
+            ):
+                score = min(1.0, score + context_boost)
 
             results.append(
                 RetrievedChunk(

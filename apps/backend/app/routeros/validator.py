@@ -76,7 +76,11 @@ def build_rollback_command(
     cli_base = rest_path_to_cli(rest_path)
     comment = payload.get("comment")
     item_id = (current_state or {}).get(".id") or payload.get(".id")
-    selector = f'[find where .id="{item_id}"]' if item_id else (f'[find where comment="{comment}"]' if comment else "")
+    selector = (
+        f'[find where .id="{item_id}"]'
+        if item_id
+        else (f'[find where comment="{comment}"]' if comment else "")
+    )
 
     if operation == "add":
         if selector:
@@ -88,9 +92,7 @@ def build_rollback_command(
         return f"{cli_base} enable {selector or '<id>'}"
     if operation == "set" and current_state:
         restore_args = " ".join(
-            f'{k}="{current_state[k]}"'
-            for k in payload
-            if k in current_state and k != ".id"
+            f'{k}="{current_state[k]}"' for k in payload if k in current_state and k != ".id"
         )
         if restore_args:
             return f"{cli_base} set {selector or '<id>'} {restore_args}"
@@ -125,7 +127,11 @@ def validate_proposal(proposal: ActionProposal) -> list[str]:
     ok, path_err = validate_rest_path(proposal.rest_path)
     if not ok and path_err:
         errors.append(path_err)
-    if proposal.operation in {"set", "remove", "enable", "disable"} and "*" not in proposal.rest_path and ".id" not in proposal.payload:
+    if (
+        proposal.operation in {"set", "remove", "enable", "disable"}
+        and "*" not in proposal.rest_path
+        and ".id" not in proposal.payload
+    ):
         errors.append(
             f"Operation '{proposal.operation}' requires an explicit item ID in rest_path or payload['.id']."
         )

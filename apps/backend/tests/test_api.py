@@ -66,7 +66,10 @@ def test_health_and_context_endpoints() -> None:
 
         ctx = client.post(
             "/api/v1/context",
-            json={"url": "https://192.168.88.1/webfig/#IP:Firewall.Filter", "active_path": "IP:Firewall.Filter"},
+            json={
+                "url": "https://192.168.88.1/webfig/#IP:Firewall.Filter",
+                "active_path": "IP:Firewall.Filter",
+            },
         )
         assert ctx.status_code == 200
         assert ctx.json()["normalized_path"] == "/ip/firewall/filter"
@@ -76,13 +79,18 @@ def test_chat_endpoint_returns_grounded_answer() -> None:
     with TestClient(_build_test_app()) as client:
         res = client.post(
             "/api/v1/chat",
-            json={"question": "How do I drop invalid packets in RouterOS firewall?", "include_proposals": False},
+            json={
+                "question": "How do I drop invalid packets in RouterOS firewall?",
+                "include_proposals": False,
+            },
         )
         assert res.status_code == 200
         body = res.json()
         assert body["grounded"] is True
         assert "[C1]" in body["answer"]
-        assert body["citations"][0]["source_url"] == "https://manual.mikrotik.com/docs/firewall/filter"
+        assert (
+            body["citations"][0]["source_url"] == "https://manual.mikrotik.com/docs/firewall/filter"
+        )
 
 
 def test_apply_action_dry_run_and_write_guard() -> None:
@@ -96,7 +104,9 @@ def test_apply_action_dry_run_and_write_guard() -> None:
         rollback_command='/ip firewall filter remove [find where comment="copilot"]',
     )
     with TestClient(_build_test_app()) as client:
-        dry = client.post("/api/v1/actions/apply", json={"proposal": prop.model_dump(), "dry_run": True})
+        dry = client.post(
+            "/api/v1/actions/apply", json={"proposal": prop.model_dump(), "dry_run": True}
+        )
         assert dry.status_code == 200
         assert dry.json()["status"] == "dry_run"
 

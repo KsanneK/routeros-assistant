@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,13 +20,10 @@ from app.schemas import HealthResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings: Settings = app.state.settings
     store: HybridQdrantStore = app.state.store
-    try:
+    # Health reports degraded dependencies during startup.
+    with suppress(Exception):
         await store.ensure_collection()
-    except Exception:
-        # Allow app startup even if Qdrant is temporarily unreachable; /health reports status
-        pass
     yield
     await store.close()
 
@@ -85,8 +82,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
-        qdrant_ok, points = await store.health_check()
-        ollama_ok = await embedder.health_check()
+        qdrant_ok, points = await app.state.store.health_check()
+        ollama_ok = await app.state.embedder.health_check()
         overall = "ok" if (qdrant_ok and ollama_ok) else "degraded"
         return HealthResponse(
             status=overall,
