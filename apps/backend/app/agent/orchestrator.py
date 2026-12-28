@@ -20,6 +20,7 @@ from app.agent.prompts import (
     build_rag_user_prompt,
 )
 from app.config import Settings
+from app.quality import Observation
 from app.rag.embeddings import OllamaEmbedder
 from app.rag.store import HybridQdrantStore, RetrievedChunk, normalize_webfig_path, to_citations
 from app.routeros.validator import (
@@ -164,7 +165,7 @@ class RagOrchestrator:
             )
             cleaned = rewritten.strip().strip("\"'`").splitlines()[0].strip()
             if len(cleaned) >= 3:
-                logger.info("Query rewritten: %r -> %r", question, cleaned)
+                logger.info("Query rewritten")
                 return cleaned
         except Exception as exc:
             logger.warning("Query rewrite failed, falling back to original query: %s", exc)
@@ -219,10 +220,16 @@ class RagOrchestrator:
             return candidates[:top_k]
 
     async def _retrieve(
-        self, query: str, context: WebFigContext | None, top_k: int | None = None
+        self,
+        query: str,
+        context: WebFigContext | None,
+        top_k: int | None = None,
+        observation: Observation | None = None,
     ) -> tuple[list[RetrievedChunk], list[Citation]]:
+        started = time.perf_counter()
         k = top_k or self.settings.rag_top_k
         search_query = await self._rewrite_query(query, context)
+        rewritten = time.perf_counter()
         fetch_k = max(k, self.settings.rag_rerank_candidates) if self.settings.rag_rerank else k
         candidates = await self.store.hybrid_search(
             query=search_query,
@@ -233,7 +240,16 @@ class RagOrchestrator:
             context=context,
             context_boost=self.settings.rag_context_boost,
         )
+        searched = time.perf_counter()
         chunks = await self._rerank_chunks(search_query, candidates, top_k=k)
+        if observation is not None:
+            ranked = time.perf_counter()
+            observation.rewrite_ms = int((rewritten - started) * 1000)
+            observation.search_ms = int((searched - rewritten) * 1000)
+            observation.rerank_ms = int((ranked - searched) * 1000)
+            observation.retrieval_ms = int((ranked - started) * 1000)
+            observation.retrieval_count = len(chunks)
+            observation.top_score = max((c.score for c in chunks), default=None)
         return chunks, to_citations(chunks)
 
     async def answer_question(
@@ -244,9 +260,10 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        observation: Observation | None = None,
     ) -> ChatResponse:
         started = time.perf_counter()
-        chunks, citations = await self._retrieve(question, context, top_k)
+        chunks, citations = await self._retrieve(question, context, top_k, observation)
 
         if not chunks:
             return ChatResponse(
@@ -298,6 +315,8 @@ class RagOrchestrator:
 
         raw_answer = await self.llm.chat(messages)
         report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        if observation is not None:
+            observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
 
         proposals: list[ActionProposal] = []
@@ -325,10 +344,11 @@ class RagOrchestrator:
         context: WebFigContext | None = None,
         top_k: int | None = None,
         include_proposals: bool = True,
+        observation: Observation | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield structured SSE event dicts for a streaming grounded RAG response."""
         started = time.perf_counter()
-        chunks, citations = await self._retrieve(question, context, top_k)
+        chunks, citations = await self._retrieve(question, context, top_k, observation)
 
         if not chunks:
             answer = (
@@ -396,6 +416,8 @@ class RagOrchestrator:
 
         raw_answer = "".join(collected).strip()
         report = evaluate_grounding(raw_answer, citations, min_score=self.settings.rag_min_score)
+        if observation is not None:
+            observation.generated(report)
         clean_answer = strip_invalid_citations(raw_answer, {c.id for c in citations})
 
         proposals: list[ActionProposal] = []

@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     log_level: str = "INFO"
+    quality_stats_enabled: bool = False
     api_cors_origins: str = "chrome-extension://*,http://localhost:5173,http://127.0.0.1:8000"
 
     # Documentation ingestion
