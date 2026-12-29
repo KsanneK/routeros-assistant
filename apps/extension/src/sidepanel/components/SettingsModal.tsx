@@ -52,7 +52,7 @@ export function SettingsModal({ initial, onClose, onSave }: SettingsModalProps) 
         </div>
 
         <p>Router target and credentials are configured on the local backend.
-          Enter the separate action key only when reviewing a change. Never paste secrets into chat.</p>
+          Use the action key for pairing and for reviewing changes. Never paste secrets into chat.</p>
 
         <div className="proposal-actions" style={{ justifyContent: 'flex-end' }}>
           <button type="button" className="btn" onClick={onClose}>

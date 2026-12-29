@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.agent.orchestrator import OllamaChatClient, RagOrchestrator
-from app.api import actions, chat, context, feedback
+from app.api import actions, chat, context, feedback, live
 from app.archive import Archive
 from app.config import Settings, get_settings
 from app.evaluation import Evaluator
@@ -111,6 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.include_router(chat.router)
+    app.include_router(live.router)
     app.include_router(feedback.router)
     app.include_router(context.router)
     app.include_router(actions.router)
