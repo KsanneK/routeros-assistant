@@ -1,5 +1,4 @@
 import type {
-  ApplyActionResponse,
   ChatResponse,
   HealthResponse,
   WebFigContext,
@@ -16,12 +15,13 @@ const CONTEXT_KEY = 'mikrotik_copilot_context';
 
 async function getSettings(): Promise<ExtensionSettings> {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...(stored[SETTINGS_KEY] || {}) };
+  const { backendUrl, theme } = { ...DEFAULT_SETTINGS, ...stored[SETTINGS_KEY] };
+  return { backendUrl, theme };
 }
 
 async function saveSettings(settings: ExtensionSettings): Promise<ExtensionSettings> {
   const normalized: ExtensionSettings = {
-    ...settings,
+    theme: settings.theme,
     backendUrl: settings.backendUrl.trim().replace(/\/+$/, ''),
   };
   await chrome.storage.local.set({ [SETTINGS_KEY]: normalized });
@@ -80,21 +80,6 @@ chrome.runtime.onMessage.addListener(
             const data = await backendFetch<ChatResponse>('/api/v1/chat', {
               method: 'POST',
               body: JSON.stringify(message.payload),
-            });
-            sendResponse({ ok: true, data });
-            return;
-          }
-          case 'APPLY_ACTION': {
-            const settings = await getSettings();
-            const payload = {
-              ...message.payload,
-              router_url: message.payload.router_url || settings.routerUrl || null,
-              username: message.payload.username || settings.routerUsername || null,
-              password: message.payload.password || settings.routerPassword || null,
-            };
-            const data = await backendFetch<ApplyActionResponse>('/api/v1/actions/apply', {
-              method: 'POST',
-              body: JSON.stringify(payload),
             });
             sendResponse({ ok: true, data });
             return;

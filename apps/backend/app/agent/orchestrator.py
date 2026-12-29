@@ -13,6 +13,7 @@ import httpx
 
 from app.agent.guardrails import evaluate_grounding, strip_invalid_citations
 from app.agent.prompts import (
+    INTENT_SYSTEM_PROMPT,
     PROPOSAL_SYSTEM_PROMPT,
     QUERY_REWRITE_SYSTEM_PROMPT,
     RAG_SYSTEM_PROMPT,
@@ -349,8 +350,10 @@ class RagOrchestrator:
             sample.excerpts = context_blocks
 
         proposals: list[ActionProposal] = []
-        if include_proposals and _looks_like_change_request(question):
-            proposals = await self._generate_proposals(question, chunks, citations, context)
+        if include_proposals:
+            proposals = await self._chat_proposals(
+                question, chunks, citations, context, report.warnings
+            )
 
         return ChatResponse(
             answer=clean_answer,
@@ -454,8 +457,10 @@ class RagOrchestrator:
             sample.excerpts = context_blocks
 
         proposals: list[ActionProposal] = []
-        if include_proposals and _looks_like_change_request(question):
-            proposals = await self._generate_proposals(question, chunks, citations, context)
+        if include_proposals:
+            proposals = await self._chat_proposals(
+                question, chunks, citations, context, report.warnings
+            )
 
         yield {
             "type": "done",
@@ -468,6 +473,50 @@ class RagOrchestrator:
             "embedding_model": self.settings.embedding_model,
             "latency_ms": int((time.perf_counter() - started) * 1000),
         }
+
+    async def _chat_proposals(
+        self,
+        question: str,
+        chunks: list[RetrievedChunk],
+        citations: list[Citation],
+        context: WebFigContext | None,
+        warnings: list[str],
+    ) -> list[ActionProposal]:
+        """Classify the original message in isolation. Intent never authorizes a write."""
+        try:
+            raw = await self.llm.chat(
+                [
+                    {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+                    {"role": "user", "content": question},
+                ],
+                format_json=True,
+                max_tokens=32,
+            )
+            result = json.loads(raw)
+            if result not in (
+                {"intent": "change"},
+                {"intent": "information"},
+                {"intent": "unclear"},
+            ):
+                raise ValueError("Invalid intent")
+        except Exception:
+            logger.warning("Ollama intent classification failed")
+            warnings.append("Could not classify this request. No change was proposed.")
+            return []
+
+        if result["intent"] == "information":
+            return []
+        if result["intent"] == "unclear":
+            warnings.append(
+                "For a change proposal, specify the target and the desired configuration."
+            )
+            return []
+        proposals = await self._generate_proposals(question, chunks, citations, context)
+        if not proposals:
+            warnings.append(
+                "Change requested, but no valid proposal was generated. Check the target and required fields."
+            )
+        return proposals
 
     async def propose_actions(
         self, goal: str, context: WebFigContext | None = None
@@ -508,6 +557,8 @@ class RagOrchestrator:
             logger.warning("Failed to parse action proposal JSON: %s", exc)
             return []
 
+        if not isinstance(data, dict):
+            return []
         raw_items = data.get("proposals", [])
         if not isinstance(raw_items, list):
             return []
@@ -517,12 +568,16 @@ class RagOrchestrator:
             if not isinstance(item, dict):
                 continue
             rest_path = str(item.get("rest_path", "")).strip()
-            operation = str(item.get("operation", "add")).strip().lower()
+            operation = str(item.get("operation", "")).strip().lower()
             if operation not in {"add", "set", "remove", "enable", "disable"}:
                 continue
 
             ok, err = validate_rest_path(rest_path)
-            warnings = list(item.get("warnings") or [])
+            warnings = (
+                [w for w in item["warnings"] if isinstance(w, str)]
+                if isinstance(item.get("warnings"), list)
+                else []
+            )
             if not ok and err:
                 warnings.append(f"Blocked automatically: {err}")
                 continue
@@ -547,22 +602,3 @@ class RagOrchestrator:
                 )
             )
         return proposals
-
-
-def _looks_like_change_request(question: str) -> bool:
-    q = question.lower()
-    keywords = (
-        "add ",
-        "create ",
-        "configure ",
-        "block ",
-        "forward ",
-        "enable ",
-        "disable ",
-        "remove ",
-        "delete ",
-        "update ",
-        "change ",
-        "set ",
-    )
-    return any(kw in q for kw in keywords)

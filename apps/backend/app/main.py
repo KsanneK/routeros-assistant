@@ -18,6 +18,7 @@ from app.evaluation import Evaluator
 from app.logging_config import configure_logging
 from app.quality import QualityWindow
 from app.rag.store import HybridQdrantStore
+from app.routeros.approval import Approvals
 from app.schemas import HealthResponse
 
 
@@ -92,6 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "scores": row.scores,
             }
 
+    app.state.approvals = Approvals()
     app.state.settings = cfg
     app.state.store = store
     app.state.embedder = embedder

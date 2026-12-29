@@ -38,7 +38,9 @@ class _FakeEmbedder:
 
 
 class _FakeLLM:
-    async def chat(self, messages, *, format_json: bool = False) -> str:
+    async def chat(self, messages, *, format_json: bool = False, max_tokens=None) -> str:
+        if max_tokens == 32:
+            return '{"intent":"information"}'
         if format_json:
             return '{"proposals": []}'
         return "To drop invalid packets use a rule with `action=drop` and `connection-state=invalid` [C1]."
@@ -353,3 +355,119 @@ def test_feedback_survives_eviction_and_failed_updates_are_not_acknowledged(tmp_
             == 503
         )
         assert client.get(f"/api/v1/quality/{second}").json()["vote"] is None
+
+
+def test_polish_dns_request_returns_reviewable_stream_proposal():
+    import json
+
+    app = _build_test_app()
+    question = "Chciałbym dodać statyczny rekord DNS typu A dla lab.example z adresem 192.0.2.10."
+    body = {"name": "lab.example", "address": "192.0.2.10"}
+
+    async def stream(messages):
+        yield "Use a static DNS record [C1]."
+
+    calls = []
+
+    async def chat(messages, *, format_json=False, max_tokens=None):
+        assert format_json
+        calls.append(max_tokens)
+        if max_tokens == 32:
+            assert len(messages) == 2
+            assert messages[1] == {"role": "user", "content": question}
+            return '{"intent":"change"}'
+        return json.dumps(
+            {
+                "proposals": [
+                    {
+                        "operation": "add",
+                        "rest_path": "/rest/ip/dns/static",
+                        "payload": body,
+                    }
+                ]
+            }
+        )
+
+    app.state.llm.chat_stream = stream
+    app.state.llm.chat = chat
+    with TestClient(app) as client:
+        for enabled in (True, False):
+            calls.clear()
+            response = client.post(
+                "/api/v1/chat/stream",
+                json={
+                    "question": question,
+                    "include_proposals": enabled,
+                },
+            )
+            events = [
+                json.loads(line[6:])
+                for line in response.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert events[-1]["type"] == "done"
+            assert calls == ([32, None] if enabled else [])
+            proposals = events[-1]["proposals"]
+            if enabled:
+                assert len(proposals) == 1
+                assert proposals[0]["payload"] == body
+                assert proposals[0]["requires_confirmation"] is True
+            else:
+                assert proposals == []
+
+
+def test_chat_uses_model_intent_even_without_action_keywords():
+    from unittest.mock import AsyncMock
+
+    app = _build_test_app()
+    llm = app.state.llm
+    llm.chat = AsyncMock(
+        side_effect=[
+            "DNS records [C1].",
+            '{"intent":"change"}',
+            '{"proposals":[{"operation":"add","rest_path":"/rest/ip/dns/static","payload":{"name":"lab.example","address":"192.0.2.10"}}]}',
+        ]
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/chat", json={"question": "I need lab.example to resolve to 192.0.2.10."}
+        )
+        assert response.json()["proposals"][0]["requires_confirmation"]
+
+
+def test_intent_failure_or_non_change_keeps_answer_without_proposal():
+    from unittest.mock import AsyncMock
+
+    app = _build_test_app()
+    with TestClient(app) as client:
+        for result, warning in [
+            ('{"intent":"information"}', None),
+            ('{"intent":"unclear"}', "specify the target"),
+            ('{"intent":"change","confirmed":true}', "Could not classify"),
+            ('{"intent":"other"}', "Could not classify"),
+            ("invalid", "Could not classify"),
+            (TimeoutError(), "Could not classify"),
+        ]:
+            chat = AsyncMock(side_effect=["DNS records [C1].", result])
+            app.state.llm.chat = chat
+            response = client.post("/api/v1/chat", json={"question": "How do I add a DNS record?"})
+            data = response.json()
+            assert data["answer"] == "DNS records [C1]."
+            assert data["proposals"] == []
+            assert chat.await_count == 2
+            if warning:
+                assert any(warning in w for w in data["warnings"])
+
+
+def test_empty_proposal_after_change_intent_explains_missing_card():
+    from unittest.mock import AsyncMock
+
+    app = _build_test_app()
+    app.state.llm.chat = AsyncMock(
+        side_effect=["DNS records [C1].", '{"intent":"change"}', '{"proposals":[]}']
+    )
+    with TestClient(app) as client:
+        response = client.post("/api/v1/chat", json={"question": "Please configure DNS."})
+        data = response.json()
+        assert data["proposals"] == []
+        assert any("no valid proposal" in warning for warning in data["warnings"])

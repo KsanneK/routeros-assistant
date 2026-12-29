@@ -63,8 +63,9 @@ class Settings(BaseSettings):
     routeros_base_url: str | None = None
     routeros_username: str | None = None
     routeros_password: str | None = None
-    routeros_verify_tls: bool = False
+    routeros_verify_tls: bool = True
     routeros_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    routeros_action_key: str | None = None
     routeros_allow_write: bool = False
     routeros_require_safe_mode: bool = True
 
