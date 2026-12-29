@@ -79,6 +79,7 @@ services:
     volumes:
       - ../data/raw:/data/raw
       - ../data/quality:/data/quality
+      - ../certs/ca-bundle.crt:/certs/ca-bundle.crt:ro
     depends_on:
       qdrant:
         condition: service_healthy
