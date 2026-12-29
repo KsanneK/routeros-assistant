@@ -3,7 +3,7 @@ import type { ActionProposal, RouterReview } from '@contracts';
 
 const unknownResult = 'Result unknown. Inspect the router before retrying.';
 
-function localOrigin(value: string) {
+export function localOrigin(value: string) {
   const url = new URL(value);
   if (
     !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||

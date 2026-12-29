@@ -444,3 +444,70 @@ make contracts-gen    # export OpenAPI JSON + regenerate TS types
 ## License
 
 [MIT](LICENSE)
+
+## Live Router Context
+
+The extension always routes questions automatically. Ask "How do I configure
+WireGuard?" for documentation or "Do I have WireGuard configured?" for a
+fresh read. For a follow-up like "How many peers?", the classifier gets the
+previous live topic or topics on the same backend and router. It receives no earlier
+snapshot or answer. A new question can switch topics.
+
+Documentation and change proposals use the regular chat pipeline. To read
+router settings, expand **Pair router for read-only access**, check the backend,
+enter the action key once and click **Pair**. Without pairing, a question
+classified as live stays in the input for resubmission after pairing. Invalid
+classifier output or a failed read stops the request. Classification can be
+wrong. Check the displayed source and data before acting on an answer.
+
+Pairing via POST /api/v1/chat/live/pair with X-Action-Key returns a read-only
+bearer token bound to the configured router origin. The panel stores the token
+in local extension storage for that backend, separate from the action key.
+Protect the browser profile. **Forget** removes the saved token locally.
+Rotate the backend action key to revoke issued tokens. Write approvals are
+unchanged and still require the action key.
+
+Expand **Router data**
+to verify the answer. The source is the backend's configured router, independent
+of the current WebFig tab. VLAN interfaces do not describe bridge VLAN membership.
+
+Use the same verified HTTPS origin, credentials and 32+ character action key as
+for change reviews. Writes can stay disabled. Use a local model installed in
+Ollama with cloud features disabled. The selected fields can contain internal
+names and addresses. Only use trusted local backend and model endpoints.
+
+POST /api/v1/chat/live defaults to auto. Classification works without a token.
+Reading any router resource requires X-Live-Token or X-Action-Key.
+The extension always sends `{"scope":"auto","question":"How much memory is free?"}`
+with an optional `previous_scope` hint. Explicit scopes remain available to API clients.
+Scopes are auto, system, interfaces, addresses, vlan, dhcp, dns, wireguard, bridge, bridge_ports, bridge_vlans, leases, pools, dhcp_clients, dns_settings, routes, ipv6, clock, ntp, identity, packages, lists.
+WireGuard reads interfaces and peers separately, excluding key material.
+A configured interface does not demonstrate tunnel connectivity. An unsupported
+live classification returns HTTP 422 without a router read. Each live read
+uses a fresh GET. Auto returns {"route":"documentation"} to request normal chat. The backend projects fields and sends at most 30 rows per source to
+Ollama. The router may return more rows over the wire. The response includes
+the read time, source, truncation flag and projected records. Live mode skips
+documentation retrieval, action generation, evaluation and chat history reuse.
+
+### Combined router questions
+
+Ask "Which VLANs do I have, what IP addresses are assigned to them, and does
+each have a DHCP server?" Auto can request up to five approved scopes in one
+plan. The backend validates the entire plan, removes duplicates and runs the
+GETs concurrently. WireGuard adds a peer read. A failed read stops the combined
+answer. The separate requests do not constitute an atomic configuration snapshot.
+
+When the plan includes VLAN interfaces and IPv4 addresses or DHCP servers,
+the panel displays a table assembled by the backend. It matches the exact
+VLAN interface name against each record's interface field, independent of VLAN
+ID and parent bridge. The table covers all returned VLAN interfaces. Disabled
+or invalid entries count as configured and are labeled. No matching local
+DHCP server does not rule out an external DHCP server. The table does not
+test connectivity or whether leases are being issued.
+
+The API returns the selected `scopes` and keeps `scope` as the first selection
+for older clients. The optional `previous_scope` accepts a single topic or a
+list of up to five. For VLAN comparisons, `vlan_report` contains the full table
+for the panel. Ollama sees the sampled records, totals, missing counts across
+all VLAN interfaces and match counts for up to 30 interfaces. The raw preview
+in **Router data** remains limited to 30 rows per source.

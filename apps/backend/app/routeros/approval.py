@@ -117,6 +117,10 @@ def target(cfg: Settings) -> str:
         raise HTTPException(
             403, "RouterOS Safe Mode cannot be guaranteed over REST. Writes are blocked."
         )
+    return verified_origin(cfg)
+
+
+def verified_origin(cfg: Settings) -> str:
     url = (cfg.routeros_base_url or "").rstrip("/")
     try:
         parts = urlsplit(url)

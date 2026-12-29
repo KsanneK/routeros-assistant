@@ -11,13 +11,18 @@ import {
 import { AnswerFeedback } from './components/AnswerFeedback';
 import { CitationList } from './components/CitationList';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
-import { ProposalCard } from './components/ProposalCard';
+import { localOrigin, ProposalCard } from './components/ProposalCard';
 import { SettingsModal } from './components/SettingsModal';
+import { VlanTable, type VlanReport } from './components/VlanTable';
 
 interface UiMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  live?: boolean;
+  vlanReport?: VlanReport;
+  topic?: { scope: string | string[]; backend: string; router: string };
+  evidence?: string;
   streaming?: boolean;
   grounded?: boolean;
   confidence?: number;
@@ -45,8 +50,8 @@ type StreamEvent =
   | { type: 'error'; message: string };
 
 const QUICK_PROMPTS = [
-  'How do I configure a basic input firewall for RouterOS v7?',
-  'How do I enable bridge VLAN filtering without losing access?',
+  'Which VLANs do I have, what are their IP addresses and does each have a DHCP server?',
+  'Do I have WireGuard configured?',
   'How do I configure a site-to-site WireGuard tunnel?',
 ];
 
@@ -68,12 +73,17 @@ function applyTheme(theme: ThemePreference) {
 
 export default function App() {
   const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [pairing, setPairing] = useState<{origin: string; token: string; router: string}>();
+  const [pairError, setPairError] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [liveKey, setLiveKey] = useState('');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [context, setContext] = useState<WebFigContext | null>(null);
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const pairRef = useRef<HTMLDetailsElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -88,6 +98,46 @@ export default function App() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
+
+  const backend = (settings.backendUrl || DEFAULT_SETTINGS.backendUrl).replace(/\/+$/, '');
+  const active = pairing?.origin === backend ? pairing : undefined;
+
+  useEffect(() => {
+    void chrome.storage.local.get('livePair').then(({ livePair }) => setPairing(livePair));
+  }, []);
+
+  useEffect(() => {
+    setLiveKey('');
+    setPairError('');
+  }, [backend]);
+
+  async function pairLive() {
+    setConnecting(true);
+    setPairError('');
+    setLiveKey('');
+    try {
+      const origin = localOrigin(backend);
+      if (!origin || origin !== backend) throw new Error('Use a canonical local backend origin.');
+      const result = await fetch(origin + '/api/v1/chat/live/pair', {
+        method: 'POST', redirect: 'error', headers: { 'X-Action-Key': liveKey },
+      });
+      const data = await result.json();
+      if (!result.ok || !data.token) throw new Error(data.detail || 'Pairing failed.');
+      const livePair = { origin, token: data.token, router: data.router };
+      await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+      await chrome.storage.local.set({ livePair });
+      setPairing(livePair);
+    } catch (error) {
+      setPairError(error instanceof Error ? error.message : 'Pairing failed.');
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function forgetLive() {
+    await chrome.storage.local.remove('livePair');
+    setPairing(undefined);
+  }
 
   async function refreshState() {
     try {
@@ -117,10 +167,15 @@ export default function App() {
 
   async function handleSend(textOverride?: string) {
     const question = (textOverride ?? input).trim();
-    if (!question || sending) return;
+    if (!question || sending || connecting) return;
 
+    // Keep the exchange out of documentation history until routing succeeds.
+    const topic = messages.at(-1)?.topic;
+    const previousScope = active && topic?.backend === backend && topic.router === active.router
+      ? topic.scope : undefined;
     const userMsg: UiMessage = {
       id: `u-${Date.now()}`,
+      live: true,
       role: 'user',
       content: question,
     };
@@ -129,6 +184,7 @@ export default function App() {
       id: assistantId,
       role: 'assistant',
       content: '',
+      live: true,
       streaming: true,
     };
 
@@ -141,14 +197,52 @@ export default function App() {
     abortRef.current = controller;
 
     try {
-      const backendUrl = (settings.backendUrl || DEFAULT_SETTINGS.backendUrl).replace(/\/+$/, '');
+      const backendUrl = backend;
+      const headers = new Headers({ 'Content-Type': 'application/json' });
+      if (active) {
+        if (localOrigin(backendUrl) !== backendUrl) throw new Error('Router reads require a local backend.');
+        headers.set('X-Live-Token', active.token);
+      }
+      const result = await fetch(backendUrl + '/api/v1/chat/live', {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: controller.signal,
+        body: JSON.stringify({ question, scope: 'auto', previous_scope: previousScope }),
+      });
+      const data = await result.json();
+      if (!result.ok) {
+        if (result.status === 403 && !active && pairRef.current) {
+          pairRef.current.open = true;
+          setInput(question);
+        }
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not answer this question.');
+      }
+      if (data.route !== 'documentation') {
+        if (!active || !data.snapshot || data.router !== active.router) {
+          throw new Error('Unexpected router response. Check the pairing.');
+        }
+        updateMessage(assistantId, (m) => ({
+          ...m, streaming: false,
+          topic: { scope: data.scopes?.length > 1 ? data.scopes : data.scope, backend, router: data.router },
+          vlanReport: data.vlan_report,
+          content: [data.router, data.snapshot.source, data.snapshot.read_at].join(' · ') +
+            (data.snapshot.truncated ? ' (raw data preview limited to 30 rows per source)' : '') + '\n\n' + data.answer,
+          evidence: JSON.stringify({ counts: data.snapshot.counts, rows: data.snapshot.rows }, null, 2),
+        }));
+        return;
+      }
+
+      updateMessage(userMsg.id, (m) => ({ ...m, live: false }));
+      updateMessage(assistantId, (m) => ({ ...m, live: false }));
       const response = await fetch(`${backendUrl}/api/v1/chat/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
           question,
-          history: nextHistory.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+          history: messages.filter((m) => !m.live).slice(-6)
+            .map((m) => ({ role: m.role, content: m.content })),
           context,
           include_proposals: true,
         }),
@@ -222,10 +316,10 @@ export default function App() {
         const errorText = err instanceof Error ? err.message : String(err);
         updateMessage(assistantId, (m) => ({
           ...m,
-          content: m.content || `Failed to reach the backend: ${errorText}`,
+          content: m.content || (m.live ? errorText : `Failed to reach the backend: ${errorText}`),
           streaming: false,
           grounded: false,
-          warnings: ['Make sure FastAPI, Qdrant, and Ollama are running.'],
+          warnings: m.live ? [] : ['Make sure FastAPI, Qdrant, and Ollama are running.'],
         }));
       }
     } finally {
@@ -291,9 +385,9 @@ export default function App() {
       <main className="messages">
         {messages.length === 0 ? (
           <div className="empty-state">
-            <h3>RouterOS v7 Documentation Assistant</h3>
+            <h3>RouterOS Assistant</h3>
             <div>
-              Answers strictly grounded in <code>manual.mikrotik.com</code> with source citations.
+              Ask about RouterOS or your current settings. The assistant checks the manual or your paired router automatically.
             </div>
             <div className="quick-prompts">
               {QUICK_PROMPTS.map((q) => (
@@ -306,7 +400,13 @@ export default function App() {
         ) : (
           messages.map((msg) => (
             <div key={msg.id} className={`bubble ${msg.role}`}>
-              {msg.role === 'assistant' ? (
+              {msg.live ? (
+                <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  {msg.content || (msg.streaming ? 'Checking answer source…' : 'Live read stopped.')}
+                  {msg.vlanReport && <VlanTable report={msg.vlanReport} />}
+                  {msg.evidence && <details><summary>Router data</summary>{msg.evidence}</details>}
+                </div>
+              ) : msg.role === 'assistant' ? (
                 <>
                   {msg.content ? (
                     <MarkdownRenderer content={msg.content} />
@@ -335,7 +435,7 @@ export default function App() {
                 <CitationList citations={msg.citations} />
               )}
 
-              {msg.role === 'assistant' && !msg.streaming && (
+              {msg.role === 'assistant' && !msg.live && !msg.streaming && (
                 <div className="meta-row">
                   <span className={`badge ${msg.grounded ? 'ok' : 'warn'}`}>
                     {msg.grounded ? 'Grounded' : 'Low confidence'}
@@ -356,6 +456,19 @@ export default function App() {
       </main>
 
       <footer className="composer">
+        {active ? (
+          <small>{active.router} · Read only{' '}
+            <button type="button" disabled={sending} onClick={() => void forgetLive()}>Forget</button>
+          </small>
+        ) : <details ref={pairRef}>
+          <summary>Pair router for read-only access</summary>
+          <small>Pair once with {backend}. Save a read-only token on this device.</small>
+          <input type="password" autoComplete="off" placeholder="Action key"
+            value={liveKey} disabled={connecting} onChange={(e) => setLiveKey(e.target.value)} />
+          <button type="button" disabled={sending || connecting || !liveKey}
+            onClick={() => void pairLive()}>Pair</button>
+          {pairError && <div role="alert">{pairError}</div>}
+        </details>}
         <textarea
           value={input}
           onChange={(e) => setInput(e.target.value)}
@@ -378,7 +491,7 @@ export default function App() {
             <button
               type="button"
               className="btn primary"
-              disabled={!input.trim()}
+              disabled={!input.trim() || connecting}
               onClick={() => void handleSend()}
             >
               Send

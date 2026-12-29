@@ -694,3 +694,50 @@ body,
   unicode-bidi: plaintext;
 }
 .approval-dialog .field, .proposal-card .field { margin-top: 12px; }
+
+.vlan-report {
+  margin: 12px 0;
+  overflow: auto;
+  max-height: 48vh;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: normal;
+}
+
+.vlan-report table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 12px;
+  text-align: left;
+}
+
+.vlan-report caption {
+  padding: 8px;
+  text-align: left;
+  font-weight: 600;
+}
+
+.vlan-report th,
+.vlan-report td {
+  padding: 7px;
+  border-top: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.vlan-report thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+}
+
+.vlan-report small {
+  display: block;
+  font-weight: normal;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.vlan-report .flagged,
+.vlan-report strong {
+  color: var(--warn-text);
+}
